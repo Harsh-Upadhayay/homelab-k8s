@@ -58,6 +58,32 @@
     sysctl_file: /etc/sysctl.d/90-k3s.conf
     reload: true
 
+# Ubuntu 26.04 sets kernel.apparmor_restrict_unprivileged_unconfined=1. When
+# runc starts a container, it has already dropped its capabilities by the time
+# it switches into the `cri-containerd.apparmor.d` profile. With this sysctl at
+# 1, kernel 7.0.0-43 treats that switch as an "unprivileged unconfined"
+# change_profile and converts it to a STACK, so every container process is
+# labelled `cri-containerd.apparmor.d//&unconfined`. The containerd profile
+# only allows signals to peer `cri-containerd.apparmor.d`, so a process can no
+# longer signal its own threads.
+#
+# That breaks every image that drops root with gosu (Go) or su-exec (musl):
+# both signal all their threads before setuid. They spin at 100% CPU forever,
+# and the liveness probe kills them. Seen 2026-11-30: immich-postgres, mysql
+# and nextcloud-db crash-looped on worker-1 after its first boot on 7.0.0-43;
+# kernel 7.0.0-38 with the same sysctl was fine. The kernel log shows
+# apparmor="DENIED" operation="signal" comm="gosu" peer="...//&unconfined".
+#
+# 0 restores the plain containerd profile. The userns restriction
+# (apparmor_restrict_unprivileged_userns) is left on. Own file (not
+# 90-k3s.conf) so it matches what was hand-applied during the incident.
+- name: Stop AppArmor stacking container profiles with unconfined (breaks gosu/su-exec on kernel 7.0.0-43)
+  ansible.posix.sysctl:
+    name: kernel.apparmor_restrict_unprivileged_unconfined
+    value: "0"
+    sysctl_file: /etc/sysctl.d/60-k3s-apparmor-unconfined.conf
+    reload: true
+
 - name: Ensure qemu-guest-agent is running (baked into the template, just confirming)
   ansible.builtin.systemd:
     name: qemu-guest-agent
