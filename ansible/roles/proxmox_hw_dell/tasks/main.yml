@@ -3,6 +3,7 @@
 #   --tags laptop        prevent suspend when the lid closes
 #   --tags e1000e        apply the live, reboot-safe I219-LM offload workaround
 #   --tags e1000e-aspm   optional GRUB workaround; explicit and reboot-required
+#   --tags hang-reboot   reboot on kernel panic / hung USB SSD (no reboot to apply)
 
 - name: Laptop-as-server hardening (ADR-0022)
   ansible.builtin.import_tasks: laptop.yml
@@ -11,6 +12,10 @@
 - name: Stop the Intel I219-LM NIC TX-hang (offloads off, no reboot)
   ansible.builtin.import_tasks: e1000e_offload.yml
   tags: [e1000e]
+
+- name: Reboot automatically when the USB SSD fails (INC-2026-012)
+  ansible.builtin.import_tasks: hang_reboot.yml
+  tags: [hang-reboot]
 
 - name: Disable PCIe ASPM for the Intel NIC (stages a reboot)
   ansible.builtin.import_tasks: e1000e_aspm.yml

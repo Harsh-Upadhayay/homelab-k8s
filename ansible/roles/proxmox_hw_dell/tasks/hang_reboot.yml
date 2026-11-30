@@ -1,0 +1,50 @@
+---
+# Reboot pve-dell automatically when its USB SSD fails (INC-2026-012).
+#
+# The whole host (Proxmox root, swap, and the VM thin pool) lives on one
+# external USB SSD (ADR-0022: the internal NVMe is off-limits). That disk
+# has repeatedly dropped off the USB bus. A reboot brings it back, but until
+# now nothing rebooted the host, so each failure lasted until someone
+# physically power-cycled it: 7 outages between July and November 2026.
+#
+# The disk fails in two ways, so there are two triggers:
+#
+#   1. The disk vanishes, and the kernel panics (2026-11-22, captured in
+#      pstore). Swap is on the same disk, so the next swap-in by PID 1 fails
+#      and the kernel panics with "Attempted to kill init!". With the
+#      default kernel.panic=0, a panicked kernel waits forever. Setting it
+#      to 30 makes the kernel reset the machine 30 seconds after any panic.
+#
+#   2. The disk stalls without vanishing (2026-11-02: the journal stopped at
+#      13:17, but the host stayed half-alive until 14:49). Tasks then sit
+#      in uninterruptible I/O wait. khungtaskd already reports any task
+#      blocked longer than hung_task_timeout_secs; hung_task_panic=1 turns
+#      that report into a panic, and trigger 1 then reboots the host.
+#
+# Why not a scheduled daily reboot: one outage started 5 minutes after boot,
+# so outages are unrelated to uptime. And a reboot command run from userspace
+# needs the (hung) root disk, while a kernel panic reset needs no disk at all.
+#
+# Thresholds: 300 s, not the 120 s default, so a long but healthy stall on a
+# slow USB disk (Longhorn rebuild, a big VM write) can't reboot the host.
+# Before going offline, the device's commands sat for 86 s, so 300 s still
+# fires on a real failure. The check interval is 60 s, so detection lands
+# 300-360 s after the stall starts, plus 30 s to reboot.
+#
+# Evidence for the next failure: efi_pstore is already the pstore backend,
+# and systemd-pstore.service copies the panic log into
+# /var/lib/systemd/pstore/<epoch>/ on the next boot. That is where the
+# 2026-11-22 root cause came from. Nothing to configure, just to check
+# after an unexplained reboot.
+
+- name: Reboot automatically on kernel panic, and panic on a hung disk
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/60-dell-reboot-on-hang.conf
+    reload: true
+  loop:
+    - { name: "kernel.panic", value: "30" }
+    - { name: "kernel.hung_task_panic", value: "1" }
+    - { name: "kernel.hung_task_timeout_secs", value: "300" }
+    - { name: "kernel.hung_task_check_interval_secs", value: "60" }
