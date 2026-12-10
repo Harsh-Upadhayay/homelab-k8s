@@ -1,0 +1,11 @@
+# Dedicated namespace for the content pipeline: console broadcast capture, the
+# ffmpeg cutter, and the agent that analyses footage and posts it. Every object
+# of this app lives here; the browser it drives lives in the `browsers` namespace.
+# The ESO opt-in label lets the ClusterSecretStore materialize this app's
+# ExternalSecret (the Claude token) here, same gate as every other app.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: content-pipeline
+  labels:
+    neovara-external-secrets: "true"

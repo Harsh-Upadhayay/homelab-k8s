@@ -1,0 +1,34 @@
+# Child Application: the content pipeline (console broadcast capture -> ffmpeg
+# cutter -> agent that analyses with Gemini and posts through a browser from the
+# `browsers` app). The console's DNS setting is outside the cluster.
+#
+# Two sources, one app. The app's own repo (content-pipeline, deploy/) holds
+# everything namespaced and is rendered by kustomize; this repo holds only the
+# Namespace (k8s/apps/homelab/content-pipeline/), so namespace boundaries and labels stay
+# under the cluster repo's review. Images come from ghcr.io, built by that
+# repo's CI and pinned by tag in its deploy/kustomization.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: content-pipeline
+  namespace: argocd
+spec:
+  project: homelab
+  sources:
+    - repoURL: https://github.com/Harsh-Upadhayay/content-pipeline.git
+      targetRevision: main
+      path: deploy
+    - repoURL: https://github.com/Harsh-Upadhayay/homelab-k8s.git
+      targetRevision: main
+      path: k8s/apps/homelab/content-pipeline
+      directory:
+        include: namespace.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: content-pipeline
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # namespace.yaml owns the boundary explicitly

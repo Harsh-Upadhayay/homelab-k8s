@@ -5,6 +5,15 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/). Dates are when 
 ## [Unreleased]
 
 ### Changed
+- **browsers and content-pipeline moved to their own repos** — code and
+  namespaced manifests now live in
+  [virtual-desktops](https://github.com/Harsh-Upadhayay/virtual-desktops) and
+  [content-pipeline](https://github.com/Harsh-Upadhayay/content-pipeline), built
+  into ghcr.io images by their CI instead of being pasted into ConfigMaps. This
+  repo keeps each app's Namespace and a two-source Argo CD Application; the
+  `homelab` AppProject allow-lists the two repos. The `browsers` Namespace never
+  leaves desired state, so running instances and their volumes are untouched.
+  Supersedes PR #117.
 - Moved the `k3s-server-1` control-plane VM from `pve-dell` to `pve-asrock`'s
   internal motherboard SSD (issue #49), closing the long-standing placement gap
   where every node lived on the Dell and a laptop outage was a whole-cluster
