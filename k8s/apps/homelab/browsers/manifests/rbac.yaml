@@ -1,0 +1,42 @@
+# The manager's API rights: exactly the kinds one browser instance is made of,
+# in this namespace only. A Role, not a ClusterRole, so even a bug or a
+# malicious request to the manager page cannot touch another namespace, create
+# cluster-scoped objects, or read Secrets (none are needed: there is no login).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: browser-manager
+  namespace: browsers
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: browser-manager
+  namespace: browsers
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutes"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: browser-manager
+  namespace: browsers
+subjects:
+  - kind: ServiceAccount
+    name: browser-manager
+    namespace: browsers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: browser-manager

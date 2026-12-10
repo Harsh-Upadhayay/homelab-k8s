@@ -1,0 +1,7 @@
+# Namespace for on-demand browser instances and the small manager page that
+# creates them. Everything the manager makes stays inside this namespace; its
+# Role (rbac.yaml) cannot reach anywhere else.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: browsers

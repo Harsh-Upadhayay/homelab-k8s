@@ -84,6 +84,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/). Dates are when 
   analyse on gemini.google.com and post through the YouTube, TikTok and
   Instagram websites, deleting each video once posted. Game name is a setting.
   Draft; untested on the live cluster.
+- **browsers: on-demand browser instances** (`k8s/apps/homelab/browsers/`) — a
+  tailnet-only page at `browsers.in.neovara.uk` creates and deletes Chromium
+  instances, each with a web desktop, a Playwright MCP endpoint for AI agents
+  (tailnet and in-cluster), and a file drop for uploads. The manager's Role is
+  limited to the `browsers` namespace; instances are runtime objects, not in git.
 - **INC-2026-002: stale Longhorn snapshot attachment tickets** — records the
   maintenance near miss where two fully purged Snapshot resources retained
   controller tickets and blocked the worker-deletion gate. The review preserves

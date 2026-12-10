@@ -29,8 +29,9 @@ spec:
 
   # Only the homelab app namespaces on the in-cluster API server.
   # Extended as each app lands (M1 homepage → M3 abs → M5 nextcloud → M6 immich →
-  # photos-relay: the Immich → Google Photos upload relay → content-pipeline: the
-  # gameplay clip pipeline).
+  # photos-relay: the Immich → Google Photos upload relay → browsers: on-demand
+  # browser instances for people and AI agents → content-pipeline: the gameplay
+  # clip pipeline).
   destinations:
     - server: https://kubernetes.default.svc
       namespace: homepage
@@ -42,6 +43,8 @@ spec:
       namespace: immich
     - server: https://kubernetes.default.svc
       namespace: photos-relay
+    - server: https://kubernetes.default.svc
+      namespace: browsers
     - server: https://kubernetes.default.svc
       namespace: content-pipeline
 
