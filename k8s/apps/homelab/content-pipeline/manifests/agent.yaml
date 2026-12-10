@@ -1,0 +1,96 @@
+# The agent: Claude Code on your Claude Pro plan, on a schedule, driving a
+# browser from the `browsers` app over MCP. It sends new footage to the Gemini
+# website for moment-finding and posts finished videos through the YouTube,
+# TikTok and Instagram websites. No platform APIs.
+#
+# Its browser is a normal instance from https://browsers.in.neovara.uk named
+# BROWSER (default "social"), created once with "Keep sign-ins" on and signed in
+# by you. Files reach that browser through its file drop: the agent PUTs a video
+# there, tells the browser to upload /uploads/<file>, then deletes it.
+#
+# Cross-namespace dependency, the only one in this app: it calls
+# b-social.browsers.svc.cluster.local over plain cluster networking (no
+# NetworkPolicy in either namespace restricts that today).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: content-agent
+  namespace: content-pipeline
+  labels:
+    app.kubernetes.io/name: content-agent
+spec:
+  replicas: 1
+  # Two schedulers would post everything twice.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: content-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: content-agent
+    spec:
+      # Shares the RWO recordings volume with the recorder and the cutter.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-3
+      containers:
+        - name: agent
+          # Full (not slim) Bookworm for curl, which the prompts use for the file
+          # drop. Claude Code is installed at start at a pinned version, like
+          # photos-relay's adb; baking an image is the follow-up once this settles.
+          image: node:22.23.4-bookworm
+          command: ["/bin/sh", "-c"]
+          args:
+            - npm install -g --silent @anthropic-ai/claude-code@2.1.332 && exec sh /agent/run.sh
+          env:
+            - name: TZ
+              value: Asia/Tokyo
+            - name: GAME
+              value: GTA 6
+            - name: BROWSER
+              value: social
+            - name: ANALYZE_HOURS
+              value: "1 4"
+            - name: POST_HOUR
+              value: "18"
+            - name: HOME
+              value: /home/node
+          envFrom:
+            # CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` on your Mac: your
+            # Pro subscription, not the API.
+            - secretRef:
+                name: content-agent-claude
+          volumeMounts:
+            - name: code
+              mountPath: /agent
+            - name: recordings
+              mountPath: /recordings
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+      volumes:
+        - name: code
+          configMap:
+            name: content-pipeline-code
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: content-recordings
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: content-agent-claude
+  namespace: content-pipeline
+spec:
+  refreshInterval: "0"
+  secretStoreRef:
+    name: aws-parameter-store
+    kind: ClusterSecretStore
+  target:
+    name: content-agent-claude
+    creationPolicy: Owner
+  data:
+    - secretKey: CLAUDE_CODE_OAUTH_TOKEN
+      remoteRef:
+        key: /neovara/homeinfra/content-pipeline/claude-oauth-token

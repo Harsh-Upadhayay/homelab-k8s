@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GTA 6 clip cutter. Runs as a CronJob every 10 minutes; every step is idempotent,
+"""Gameplay clip cutter (the game is the GAME setting; GTA 6 today). Runs as a CronJob every 10 minutes; every step is idempotent,
 so a run that dies halfway is simply finished by the next one.
 
 Directory contract under /recordings (shared with the recorder and the agent):
@@ -10,6 +10,9 @@ Directory contract under /recordings (shared with the recorder and the agent):
   proxy/<session>/parts.json   start offset (seconds) of each part
   moments/<session>/part-NN.json   written by the agent from Gemini's answer
   ready/<kind>/<id>.mp4 + .json    finished videos + title/description for posting
+                               (the agent deletes each once it is on every platform)
+  pool/<session>-NN.mp4 + .json  that session's best moments, kept only until the
+                               weekly best-of is built, so raw sessions can go
   state/cut-<session>.done     marker: this session's moments have been cut
   state/week-<YYYY-Www>.done   marker: that week's long-form best-of is built
 
@@ -20,6 +23,9 @@ Moment JSON (the agent asks Gemini for exactly this):
                 "mode": "story" | "freeroam",
                 "score": 1-10, "title": "...",
                 "spoiler": false, "graphic_open": false}]}
+
+Storage rule: nothing is kept longer than it is needed. A raw session is deleted
+as soon as it has been cut, proxies with it, and the weekly pool once used.
 
 Policy rules baked in (see README): spoiler moments never become shorts or titles;
 moments flagged graphic_open never open a video (YouTube pays no ads on graphic
@@ -41,14 +47,15 @@ from pathlib import Path
 ROOT = Path(os.environ.get("ROOT", "/recordings"))
 PART_MINUTES = int(os.environ.get("PART_MINUTES", "55"))  # Gemini app: 1 h per prompt
 IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "300"))  # flv untouched this long = done
-RAW_RETENTION_DAYS = int(os.environ.get("RAW_RETENTION_DAYS", "14"))
+POOL_MIN_SCORE = int(os.environ.get("POOL_MIN_SCORE", "6"))
 SHORT_MIN_SCORE = int(os.environ.get("SHORT_MIN_SCORE", "7"))
 FREEROAM_MIN_SCORE = int(os.environ.get("FREEROAM_MIN_SCORE", "6"))
 STORY_MIN_SCORE = int(os.environ.get("STORY_MIN_SCORE", "3"))
 LONGFORM_MINUTES = int(os.environ.get("LONGFORM_MINUTES", "15"))
+GAME = os.environ.get("GAME", "GTA 6")
 PAD = 1.5  # seconds of lead-in/out around each moment
 
-D = {k: ROOT / k for k in ("incoming", "raw", "proxy", "moments", "ready", "state", "work")}
+D = {k: ROOT / k for k in ("incoming", "raw", "proxy", "moments", "ready", "pool", "state", "work")}
 
 
 def log(msg: str) -> None:
@@ -205,7 +212,7 @@ def cut_session(s: str, moments: list[dict]) -> None:
         if not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             cut(raw, m["start"], end, dst, vertical=True)
-            sidecar(dst, "short", m.get("title", "GTA 6 moment"), [m])
+            sidecar(dst, "short", m.get("title", f"{GAME} moment"), [m])
     # Story episode: the session's story gameplay in order, cutscenes included in
     # context. The ending/spoiler moments are dropped entirely (Rockstar policy).
     story = [m for m in moments if m["mode"] == "story" and m["score"] >= STORY_MIN_SCORE
@@ -213,14 +220,25 @@ def cut_session(s: str, moments: list[dict]) -> None:
     if sum(m["end"] - m["start"] for m in story) >= 180:
         dst = D["ready"] / "story" / f"{s}.mp4"
         if not dst.exists() and compile_video(story, dst):
-            sidecar(dst, "story", f"GTA 6 story playthrough, session {s[:8]}", story)
+            sidecar(dst, "story", f"{GAME} story playthrough, session {s[:8]}", story)
     # Free-roam compilation: the session's best free-roam moments.
     fr = [m for m in moments if m["mode"] == "freeroam" and m["score"] >= FREEROAM_MIN_SCORE]
     if sum(m["end"] - m["start"] for m in fr) >= 120:
         dst = D["ready"] / "freeroam" / f"{s}.mp4"
         if not dst.exists() and compile_video(fr, dst):
             top = max(fr, key=lambda m: m["score"])
-            sidecar(dst, "freeroam", f"GTA 6 free roam: {top.get('title', 'best moments')}", fr)
+            sidecar(dst, "freeroam", f"{GAME} free roam: {top.get('title', 'best moments')}", fr)
+
+
+def save_pool(s: str, moments: list[dict]) -> None:
+    """Keep this session's best moments as finished 1080p clips for the weekly
+    best-of, so the multi-GB raw session can be deleted right away."""
+    best = [m for m in moments if m["score"] >= POOL_MIN_SCORE and not m.get("spoiler")]
+    for i, m in enumerate(sorted(best, key=lambda m: -m["score"])[:12]):
+        dst = D["pool"] / f"{s}-{i:02d}.mp4"
+        if not dst.exists():
+            cut(D["raw"] / f"{s}.mp4", m["start"], m["end"], dst)
+            write_json(dst.with_suffix(".json"), m)
 
 
 def cut_ready_sessions() -> None:
@@ -232,13 +250,15 @@ def cut_ready_sessions() -> None:
         if moments is None:
             continue
         cut_session(s, moments)
-        write_json(D["moments"] / s / "all.json", moments)  # kept for the weekly best-of
+        save_pool(s, moments)
         (D["state"] / f"cut-{s}.done").touch()
-        shutil.rmtree(pj.parent, ignore_errors=True)  # proxies are no longer needed
-        log(f"{s}: cut {len(moments)} moments")
+        # Everything derived from this session now exists; drop the heavy inputs.
+        shutil.rmtree(pj.parent, ignore_errors=True)
+        (D["raw"] / f"{s}.mp4").unlink(missing_ok=True)
+        log(f"{s}: cut {len(moments)} moments, raw session deleted")
 
 
-# ── 4. weekly long-form best-of ──────────────────────────────────────────────────
+# ── 4. weekly long-form best-of, from the pool ───────────────────────────────────
 def weekly_longform() -> None:
     last_week = (dt.date.today() - dt.timedelta(days=7)).isocalendar()
     tag = f"{last_week[0]}-W{last_week[1]:02d}"
@@ -247,34 +267,51 @@ def weekly_longform() -> None:
     # marking the week done earlier would silently drop them from the best-of.
     if marker.exists() or dt.date.today().weekday() < 2:
         return
-    pool = []
-    for allj in D["moments"].glob("*/all.json"):
-        if dt.date.fromtimestamp(allj.stat().st_mtime).isocalendar()[:2] != last_week[:2]:
-            continue
-        if not (D["raw"] / f"{allj.parent.name}.mp4").exists():
-            continue
-        pool += [m for m in json.loads(allj.read_text()) if not m.get("spoiler")]
+    clips = []
+    for meta in D["pool"].glob("*.json"):
+        clip = meta.with_suffix(".mp4")
+        week = dt.date.fromtimestamp(meta.stat().st_mtime).isocalendar()[:2]
+        if clip.exists() and week == last_week[:2]:
+            clips.append((json.loads(meta.read_text()), clip, meta))
     picked, total = [], 0.0
-    for m in sorted(pool, key=lambda m: -m["score"]):
+    for m, clip, meta in sorted(clips, key=lambda c: -c[0]["score"]):
         if total >= LONGFORM_MINUTES * 60:
             break
-        picked.append(m)
+        picked.append((m, clip, meta))
         total += m["end"] - m["start"]
     if total >= 300:  # under 5 minutes isn't worth a long video
-        picked.sort(key=lambda m: (m["session"], m["start"]))
+        picked.sort(key=lambda c: (c[0]["session"], c[0]["start"]))
+        if picked[0][0].get("graphic_open"):
+            safe = next((c for c in picked if not c[0].get("graphic_open")), None)
+            if safe:
+                picked.remove(safe)
+                picked.insert(0, safe)
+        work = D["work"] / f"week-{tag}"
+        work.mkdir(parents=True, exist_ok=True)
+        # Pool clips were all encoded by cut() with identical settings, so they
+        # concatenate with a stream copy, no re-encode.
+        (work / "list.txt").write_text("\n".join(f"file '{c[1]}'" for c in picked))
         dst = D["ready"] / "longform" / f"{tag}.mp4"
-        if compile_video(picked, dst):
-            sidecar(dst, "longform", f"GTA 6 best moments of the week ({tag})", picked)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(work / "list.txt"),
+             "-c", "copy", "-movflags", "+faststart", str(work / "out.mp4")])
+        shutil.move(work / "out.mp4", dst)
+        shutil.rmtree(work, ignore_errors=True)
+        sidecar(dst, "longform", f"{GAME} best moments of the week ({tag})", [c[0] for c in picked])
+    for _, clip, meta in clips:  # that week's pool has done its job
+        clip.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
     marker.touch()
 
 
-# ── 5. retention ─────────────────────────────────────────────────────────────────
+# ── 5. safety net ────────────────────────────────────────────────────────────────
 def prune() -> None:
-    cutoff = time.time() - RAW_RETENTION_DAYS * 86400
-    for raw in D["raw"].glob("*.mp4"):
-        if raw.stat().st_mtime < cutoff and (D["state"] / f"cut-{raw.stem}.done").exists():
-            log(f"{raw.stem}: past retention, deleting raw session")
-            raw.unlink()
+    """Pool clips that somehow missed their week, and moment files of sessions long
+    cut, are cleared after a month so nothing accumulates silently."""
+    cutoff = time.time() - 30 * 86400
+    for p in list(D["pool"].glob("*")) + list(D["moments"].glob("*/*.json")):
+        if p.stat().st_mtime < cutoff:
+            p.unlink(missing_ok=True)
 
 
 def main() -> int:

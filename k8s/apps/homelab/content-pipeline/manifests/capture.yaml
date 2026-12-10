@@ -1,4 +1,4 @@
-# PS5 broadcast capture: a fake Twitch on the LAN.
+# Console broadcast capture (PS5 today): a fake Twitch on the LAN.
 #
 # How it works (method from https://yashgarg.dev/posts/hijacking-ps5-rtmp-stream/):
 #   1. The PS5's DNS is pointed at k3s-worker-3 (192.168.1.24), once, in the
@@ -23,8 +23,8 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: gta-capture-config
-  namespace: gta-clips
+  name: content-capture-config
+  namespace: content-pipeline
 data:
   dnsmasq.conf: |
     # Answer Twitch ingest names with worker-3's LAN IP. `address=/domain/` also
@@ -75,10 +75,10 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: gta-capture
-  namespace: gta-clips
+  name: content-capture
+  namespace: content-pipeline
   labels:
-    app.kubernetes.io/name: gta-capture
+    app.kubernetes.io/name: content-capture
 spec:
   replicas: 1
   # Recreate: hostPorts can only be bound by one pod on the node at a time, so a
@@ -87,11 +87,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: gta-capture
+      app.kubernetes.io/name: content-capture
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: gta-capture
+        app.kubernetes.io/name: content-capture
     spec:
       # The PS5's DNS setting names this node's IP; it must never move.
       nodeSelector:
@@ -153,7 +153,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: gta-capture-config
+            name: content-capture-config
         - name: recordings
           persistentVolumeClaim:
-            claimName: gta-recordings
+            claimName: content-recordings

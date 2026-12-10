@@ -3,12 +3,12 @@
 # CronJob (not a long-running loop) is the honest shape: each run does whatever
 # is ready and exits.
 #
-# The program is processor/process.py, embedded by gta-clips-code (configmap.yaml).
+# The program is processor/process.py, embedded by content-pipeline-code (configmap.yaml).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: gta-cutter
-  namespace: gta-clips
+  name: content-cutter
+  namespace: content-pipeline
 spec:
   schedule: "*/10 * * * *"
   # A proxy or compilation encode can outlast 10 minutes; never stack two runs on
@@ -23,7 +23,7 @@ spec:
       template:
         metadata:
           labels:
-            app.kubernetes.io/name: gta-cutter
+            app.kubernetes.io/name: content-cutter
         spec:
           restartPolicy: Never
           # Same node as the recorder: the RWO recordings volume is attached there.
@@ -38,8 +38,10 @@ spec:
               env:
                 - name: ROOT
                   value: /recordings
-                - name: RAW_RETENTION_DAYS
-                  value: "14"
+                # The game name used in generated titles. One deployment, one game
+                # for now; change it when you switch what you play.
+                - name: GAME
+                  value: GTA 6
               volumeMounts:
                 - name: code
                   mountPath: /code
@@ -53,7 +55,7 @@ spec:
           volumes:
             - name: code
               configMap:
-                name: gta-clips-code
+                name: content-pipeline-code
             - name: recordings
               persistentVolumeClaim:
-                claimName: gta-recordings
+                claimName: content-recordings

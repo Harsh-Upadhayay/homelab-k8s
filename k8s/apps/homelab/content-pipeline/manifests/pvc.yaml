@@ -1,0 +1,26 @@
+# One working volume on worker-3's HDD-backed Longhorn, because every pod in this
+# app is pinned to k3s-worker-3 (where the LAN-facing hostPorts live). A Longhorn
+# RWO volume attaches to ONE node, but any number of pods on that node can mount
+# it, which is what lets the recorder, the cutter and the agent share it.
+#
+# Sized for "keep nothing longer than needed": a raw session (~3-4 GB per hour of
+# 1080p60) lives only until it has been analysed and cut (normally the next
+# night), proxies go with it, each finished video is deleted once it is posted
+# everywhere, and the weekly best-of is built from a small pool of clips rather
+# than a week of raw footage. Expected peak ~20 GB; 50Gi leaves room for a few
+# nights of missed analysis. CHECK free space on worker-3's longhorn-hdd disk
+# before merging: Immich shares it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: content-recordings
+  namespace: content-pipeline
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn-immich-hdd-retain
+  resources:
+    requests:
+      storage: 50Gi

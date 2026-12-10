@@ -1,21 +1,29 @@
 #!/bin/sh
-# Tiny scheduler for the agent sidecar. It lives in the browser's pod (not a
-# CronJob) because Chromium only serves its DevTools port on 127.0.0.1, and a
-# sidecar shares the pod's loopback. Each step runs at most once per day.
+# Tiny scheduler for the agent. Each step runs at most once per day.
 #
 #   ANALYZE_HOURS  hours (local TZ) to send new proxies to Gemini, e.g. "1 4"
 #   POST_HOUR      hour to publish what the cutter has finished, e.g. "18"
+#   BROWSER        name of the instance in the browsers app to drive
+#   GAME           game name the prompts use
 set -u
 STATE=/recordings/state
+BASE="http://b-${BROWSER}.browsers.svc.cluster.local"
 mkdir -p "$STATE"
+
+# MCP config pointing at the shared browser, written fresh so BROWSER can change.
+cat > /tmp/mcp.json <<JSON
+{"mcpServers": {"browser": {"type": "http", "url": "${BASE}:8931/mcp"}}}
+JSON
 
 run_claude() { # $1 = prompt file, $2 = log name
   echo "[agent] $(date '+%F %T') starting $2"
   cd /recordings || return
-  claude -p "$(cat "$1")" \
-    --mcp-config /agent/mcp.json \
-    --allowedTools "mcp__playwright" "Read" "Write" "Edit" "Glob" \
-      "Bash(ls:*)" "Bash(mkdir:*)" "Bash(mv:*)" "Bash(rm /recordings/state/attention.txt)" \
+  # The prompts are templates: fill in the game and this browser's file drop.
+  prompt=$(sed -e "s|{{GAME}}|${GAME}|g" -e "s|{{FILES}}|${BASE}:8000/files|g" "$1")
+  claude -p "$prompt" \
+    --mcp-config /tmp/mcp.json \
+    --allowedTools "mcp__browser" "Read" "Write" "Edit" "Glob" \
+      "Bash(ls:*)" "Bash(mkdir:*)" "Bash(rm:*)" "Bash(curl:*)" \
     --max-turns 300 \
     >"$STATE/agent-$2.log" 2>&1
   echo "[agent] $(date '+%F %T') finished $2 (exit $?)"

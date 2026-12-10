@@ -1,0 +1,24 @@
+# Child Application: the content pipeline (console broadcast capture -> ffmpeg
+# cutter -> agent that analyses with Gemini and posts through a browser from the
+# `browsers` app). Plain manifests under one directory, same automated policy as
+# the other homelab apps. The console's DNS setting is outside the cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: content-pipeline
+  namespace: argocd
+spec:
+  project: homelab
+  source:
+    repoURL: https://github.com/Harsh-Upadhayay/homelab-k8s.git
+    targetRevision: main
+    path: k8s/apps/homelab/content-pipeline/manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: content-pipeline
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # namespace.yaml owns the boundary explicitly

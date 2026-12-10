@@ -73,15 +73,17 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/). Dates are when 
   every host in `inventory.ini` is once again addressed uniformly.
 
 ### Added
-- **gta-clips: PS5 GTA 6 clip pipeline** (`k8s/apps/homelab/gta-clips/`) — PS5
-  Broadcast is DNS-redirected to an in-cluster nginx-rtmp recorder (hostPorts 53
-  and 1935 on `k3s-worker-3`, the one deliberate exception to the
-  Tunnel/Tailscale-only entry rule, because the PS5 speaks raw RTMP and is not on
-  the tailnet). A CronJob cutter makes Gemini-sized proxies and turns moment lists
-  into shorts, story episodes, free-roam compilations and a weekly best-of. A
-  Chromium + Claude Code (Playwright MCP) pod analyses on gemini.google.com and
-  posts through the YouTube, TikTok and Instagram websites. Draft; untested on the
-  live cluster.
+- **content-pipeline: hands-off gameplay clip pipeline**
+  (`k8s/apps/homelab/content-pipeline/`) — console Broadcast is DNS-redirected
+  to an in-cluster nginx-rtmp recorder (hostPorts 53 and 1935 on `k3s-worker-3`,
+  the one deliberate exception to the Tunnel/Tailscale-only entry rule, because
+  the PS5 speaks raw RTMP and is not on the tailnet). A CronJob cutter makes
+  Gemini-sized proxies and turns moment lists into shorts, story episodes,
+  free-roam compilations and a weekly best-of, deleting each raw session once
+  cut. A Claude Code agent drives a browser from the `browsers` app over MCP to
+  analyse on gemini.google.com and post through the YouTube, TikTok and
+  Instagram websites, deleting each video once posted. Game name is a setting.
+  Draft; untested on the live cluster.
 - **INC-2026-002: stale Longhorn snapshot attachment tickets** — records the
   maintenance near miss where two fully purged Snapshot resources retained
   controller tickets and blocked the worker-deletion gate. The review preserves
