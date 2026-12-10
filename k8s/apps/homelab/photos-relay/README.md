@@ -114,6 +114,12 @@ returns `ok`.
 | `IDLE_INTERVAL_S` | 1 h | pause after a pass finds nothing new |
 | `PUSH_DIR` | `/sdcard/DCIM/Camera` | a folder Google Photos already backs up |
 | `RELAY_PREFIX` | `immich_` | marks relay files so deletes never touch real photos |
+| `EXIFTOOL` | `exiftool` | writes the Motion Photo XMP for Live Photos (installed at pod start) |
+| `CLEANUP_LEGACY_VIDEOS` | `1` | bin the stand-alone Live Photo clips the pre-fix relay uploaded |
+| `CLEANUP_GROUP` | 40 | clips re-staged and binned per cleanup round |
+
+Live Photos are mirrored as Android Motion Photos, and the clips the relay used to
+upload separately are binned from Google Photos — see `BEHAVIOR.md` §11.
 
 ## Known follow-ups
 

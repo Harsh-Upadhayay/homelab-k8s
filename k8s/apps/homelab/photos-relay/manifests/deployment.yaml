@@ -49,10 +49,28 @@ spec:
           # (its own patched libusb) opens the identical device cleanly. Verified
           # live on 2026-09-02. A follow-up can bake relay/Dockerfile to drop the
           # start-time download of platform-tools.
-          image: python:3.12-slim-bookworm
+          #
+          # Debian 13 (trixie), not 12: the Live Photo → Motion Photo muxer needs
+          # exiftool's Google Camera/Container XMP tags, which arrived after
+          # bookworm's 12.57 (trixie ships 13.25; no newer bookworm backport).
+          # Still glibc, so the adb point above is unaffected (verified: Google's
+          # adb 37.0.3 runs on it).
+          image: python:3.12-slim-trixie
           command: ["/bin/sh", "-c"]
           args:
             - |
+              # exiftool from Debian's signed archive, ~73 MiB in the container
+              # layer. Deliberately NOT ffmpeg (~520 MiB with its codec stack):
+              # worker-3's root disk sits ~0.9 GiB above the kubelet's 15%
+              # imagefs eviction line (INC-2026-008), and Google Photos was
+              # verified to play the iPhone's MOV embedded untouched, so nothing
+              # needs transcoding. Best-effort: if this fails the relay still runs
+              # and simply holds Live Photos back until exiftool exists.
+              echo "[init] installing exiftool"
+              (apt-get update -qq && DEBIAN_FRONTEND=noninteractive \
+                 apt-get install -y -qq --no-install-recommends libimage-exiftool-perl \
+                 && apt-get clean && rm -rf /var/lib/apt/lists/*) >/dev/null 2>&1 \
+                || echo "[init] exiftool install FAILED; Live Photos will wait"
               echo "[init] fetching Google platform-tools adb"
               python3 - <<'PY'
               import urllib.request, zipfile, io, os

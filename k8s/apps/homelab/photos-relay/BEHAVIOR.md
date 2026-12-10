@@ -25,6 +25,11 @@ is disposable. A file is deleted from the phone *only after* its batch reports
 prefix) — never the handset's own camera roll. Even a wrongly-deleted file is
 re-derivable from Immich, so no original can be lost.
 
+The one thing the relay ever removes from **Google Photos** is the stand-alone
+Live Photo clip *it uploaded itself* before the Live Photo fix, and only into
+Google Photos' bin (restorable for 60 days), only after that photo's Motion Photo
+is up — see §11.
+
 ---
 
 ## 2. Physical + passthrough chain
@@ -114,6 +119,11 @@ retried next pass — nothing is lost, it just doesn't advance.
 - **Backstop:** Google Photos deduplicates byte-identical uploads by content hash,
   and the relay always pushes identical originals — so even *total* state loss means
   wasted re-push time, **never duplicate photos**.
+- Two more lists ride in the same file (§11): `live_done` — Live Photo stills
+  already mirrored as Motion Photos — and `cleaned` — old stand-alone clips already
+  binned — plus `live_static`, stills that could only go static (their clip is
+  kept). Losing `live_done` re-pushes Motion Photos (byte-identical, so deduped);
+  losing `cleaned` would re-stage clips that are already in the Google Photos bin.
 
 ---
 
@@ -169,7 +179,8 @@ banner is your signal to intervene.
 - **Heartbeat goes stale** on the page → the main loop stopped (pod down / wedged).
 - **Attention banner** → phone-side problem (backup off, signed out, storage full).
 - **Logs:** `kubectl logs -n photos-relay deploy/photos-relay -f` — each pass logs
-  `library has N assets; M still to mirror`, pushes, and `mirrored and reclaimed`.
+  `library has N assets (H hidden Live Photo clips); X new, Y Live Photos to redo`,
+  pushes, `mirrored and reclaimed`, and `cleanup: binned B, failed F this round`.
 
 ---
 
@@ -196,3 +207,77 @@ The relay keeps itself alive; these are outside its control:
   table in `README.md`.
 - **Known follow-ups:** bake the relay image to drop the start-time adb download; move
   the SSM secrets into `terraform/aws` for full IaC coverage.
+
+---
+
+## 11. Live Photos → Motion Photos, backfill, and clip cleanup
+
+**Vocabulary.**
+
+- **Live Photo** (iPhone): two files, a still (`IMG_1234.HEIC`) and a ~3 s clip
+  (`IMG_1234.MOV`), tied together by a shared ContentIdentifier the iPhone writes
+  into both.
+- **Hidden asset** (Immich): Immich keeps that pair as two assets: the still on the
+  timeline, carrying `livePhotoVideoId` → the clip, and the clip with
+  `visibility = hidden`, so it shows as one item.
+- **Motion Photo** (Android/Google): ONE file, the still with the clip appended at
+  the end, plus XMP metadata in the still saying where the clip starts and which
+  frame is the "photo" (*presentation timestamp*). This is the only form Android
+  Google Photos plays as motion. HEIC Motion Photos wrap the clip in a final `mpvd`
+  box; JPEG ones just append it.
+- **Edit list** (QuickTime/MP4): a per-track table mapping track time onto the
+  movie's timeline. An *empty edit* means "this track starts later".
+
+**The bug (fixed 2026-12-10).** Immich's `/search/metadata` returns hidden assets
+too, so the relay pushed each Live Photo as two unrelated files, and Android Google
+Photos showed a static photo plus a stray 2–3 s video. ~8,300 Live Photos were
+mirrored that way.
+
+**Now.**
+
+1. Hidden assets are never pushed on their own.
+2. A Live Photo still is pushed as a Motion Photo, `immich_<id>_<name>.MP.HEIC`. The
+   clip is embedded byte-for-byte (Google Photos was verified to play the iPhone
+   MOV untouched, PCM audio included, so there is no ffmpeg and nothing
+   re-encoded). exiftool writes the XMP. The presentation timestamp comes from
+   Apple's `still-image-time` metadata track: its one sample sits at media time 0,
+   and the track's leading empty edit puts it at the shutter moment. This matched
+   ffprobe on 10 library clips (exiftool alone reads 0 because it ignores edit
+   lists).
+3. Pixel/Samsung motion photos already contain their clip (Immich only extracted
+   a copy as the hidden asset), so they go as-is.
+4. A still exiftool can't handle (e.g. not HEIC/JPEG) is mirrored static and logged.
+   Its old stand-alone clip is then **kept** (recorded in `live_static`), as it is
+   the only copy of that motion. A failed clip *download* is retried next pass.
+
+**Backfill.** A Live Photo still in `done` but not `live_done` reached Google Photos
+static. It is pushed again as a Motion Photo, and Google Photos stacks it with the
+old static copy. Each pass does every *new* asset first, then **one** backfill
+batch, then one cleanup round, then rescans Immich. New uploads therefore never wait
+behind the backlog.
+
+**Cleanup of the old clips.** Google Photos has no API that can delete arbitrary
+items, but its app can. For each legacy clip (a hidden id in `done`) whose still is
+already in `live_done`:
+
+1. Re-push the clip's exact original bytes under its original name. Google Photos
+   recognises bytes it already holds and links the local file to the existing cloud
+   item instead of uploading. The relay waits `BACKUP_POLL_S`, then requires
+   "Backup complete".
+2. Open that local file in Google Photos' viewer by its MediaStore URI and tap
+   **Bin**. Google Photos' own wording: *"removed from your Google Account…"*.
+3. Android asks *"Allow Photos to move this video to bin?"* and names the file.
+   **This is the only confirmation the relay ever taps, and only when it names that
+   exact `immich_<clip id>_…` file**; anything else is denied.
+4. Back out of the viewer immediately (after a bin it has slid to the *next* item),
+   then delete Android's own trash copy (`.trashed-<ts>-<name>`) so the phone
+   doesn't fill up for 30 days.
+
+The cloud item sits in **Google Photos' Bin for 60 days** (restorable) and then
+auto-deletes; the relay never empties the bin. Progress shows on the status page
+("Old Live-Photo clips binned"). A round of 3 failures with no success trips a
+circuit breaker: cleanup stops until the pod restarts, and the attention banner
+says so. Proven by hand on IMG_3648 before automating. Never relaunch
+`HomeActivity` directly to "reset" the app: started without the launcher alias, it
+came up with **no account selected**. The relay only uses the launcher intent and
+BACK.
