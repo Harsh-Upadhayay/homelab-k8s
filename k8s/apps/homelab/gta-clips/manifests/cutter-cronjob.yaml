@@ -1,0 +1,59 @@
+# The cutter: remux finished broadcasts, make Gemini-sized proxies, and turn the
+# agent's moment lists into finished videos. Every step is idempotent, so a
+# CronJob (not a long-running loop) is the honest shape: each run does whatever
+# is ready and exits.
+#
+# The program is processor/process.py, embedded by gta-clips-code (configmap.yaml).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gta-cutter
+  namespace: gta-clips
+spec:
+  schedule: "*/10 * * * *"
+  # A proxy or compilation encode can outlast 10 minutes; never stack two runs on
+  # the same files.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next scheduled run is the retry
+      activeDeadlineSeconds: 14400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: gta-cutter
+        spec:
+          restartPolicy: Never
+          # Same node as the recorder: the RWO recordings volume is attached there.
+          nodeSelector:
+            kubernetes.io/hostname: k3s-worker-3
+          containers:
+            - name: cutter
+              image: alpine:3.24.4
+              command: ["/bin/sh", "-c"]
+              args:
+                - apk add --no-cache ffmpeg python3 >/dev/null && exec python3 -I /code/process.py
+              env:
+                - name: ROOT
+                  value: /recordings
+                - name: RAW_RETENTION_DAYS
+                  value: "14"
+              volumeMounts:
+                - name: code
+                  mountPath: /code
+                - name: recordings
+                  mountPath: /recordings
+              resources:
+                # libx264 will use whatever it gets; the limit keeps a 1080p encode
+                # from starving Immich's ML jobs on the same worker.
+                requests: { cpu: 500m, memory: 512Mi }
+                limits: { cpu: "3", memory: 2Gi }
+          volumes:
+            - name: code
+              configMap:
+                name: gta-clips-code
+            - name: recordings
+              persistentVolumeClaim:
+                claimName: gta-recordings

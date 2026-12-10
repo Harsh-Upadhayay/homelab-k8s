@@ -29,7 +29,8 @@ spec:
 
   # Only the homelab app namespaces on the in-cluster API server.
   # Extended as each app lands (M1 homepage → M3 abs → M5 nextcloud → M6 immich →
-  # photos-relay: the Immich → Google Photos upload relay).
+  # photos-relay: the Immich → Google Photos upload relay → gta-clips: the PS5
+  # GTA 6 clip pipeline).
   destinations:
     - server: https://kubernetes.default.svc
       namespace: homepage
@@ -41,6 +42,8 @@ spec:
       namespace: immich
     - server: https://kubernetes.default.svc
       namespace: photos-relay
+    - server: https://kubernetes.default.svc
+      namespace: gta-clips
 
   # Cluster-scoped kinds these apps may manage: just their own Namespace.
   # (CreateNamespace=true / namespace.yaml both create a Namespace object.)

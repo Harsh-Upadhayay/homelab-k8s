@@ -1,0 +1,159 @@
+# PS5 broadcast capture: a fake Twitch on the LAN.
+#
+# How it works (method from https://yashgarg.dev/posts/hijacking-ps5-rtmp-stream/):
+#   1. The PS5's DNS is pointed at k3s-worker-3 (192.168.1.24), once, in the
+#      console's network settings.
+#   2. dnsmasq below answers Twitch's ingest hostnames with worker-3's IP and
+#      forwards every other name to the router, so PSN keeps working.
+#   3. When you press Broadcast (Twitch), the PS5 pushes plain RTMP to :1935 on
+#      worker-3, where nginx-rtmp records it to /recordings/incoming.
+#   Nothing reaches Twitch, so nothing goes live publicly.
+#
+# DEVIATION FROM THE PLATFORM RULES, on purpose: everything else here enters via
+# Cloudflare Tunnel or Tailscale -> Traefik (ClusterIP). That cannot work for this
+# client: the PS5 is not on the tailnet, and it speaks raw RTMP and DNS, not HTTP.
+# So this one app binds hostPorts on ONE node's LAN IP. Blast radius: a DNS
+# forwarder and an RTMP sink reachable only from the home LAN (no router
+# port-forward exists), pinned to k3s-worker-3. No LoadBalancer/MetalLB added.
+#
+# Fragility, stated plainly: this relies on a Twitch ingest host that still
+# accepts unencrypted RTMP. If Twitch or a PS5 update moves broadcasts to RTMPS
+# only, the PS5 will refuse our endpoint (no custom CA can be installed on it)
+# and capture stops. Nothing breaks elsewhere; the recorder just goes quiet.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gta-capture-config
+  namespace: gta-clips
+data:
+  dnsmasq.conf: |
+    # Answer Twitch ingest names with worker-3's LAN IP. `address=/domain/` also
+    # matches every subdomain, which covers the regional live-*/aps*/... hosts
+    # the PS5 picks between.
+    address=/contribute.live-video.net/192.168.1.24
+    address=/live-video.net/192.168.1.24
+    # Everything else goes to the router, so PSN, game servers and updates work.
+    no-resolv
+    server=192.168.1.1
+    # Don't read the container's /etc/hosts or act as DHCP.
+    no-hosts
+    log-queries
+    log-facility=-
+    cache-size=1000
+  nginx.conf: |
+    load_module /usr/lib/nginx/modules/ngx_rtmp_module.so;
+    worker_processes 1;
+    error_log /dev/stderr info;
+    events { worker_connections 64; }
+    rtmp {
+      server {
+        listen 1935;
+        chunk_size 4096;
+        # The PS5 publishes to rtmp://<ingest>/app/<stream-key>. Accept any app
+        # name by declaring the one Twitch uses ("app") — the key is ignored.
+        application app {
+          live on;
+          # One file per broadcast. The cutter treats a file as finished once it
+          # has not grown for 5 minutes, then remuxes it to MP4.
+          record all;
+          record_path /recordings/incoming;
+          record_unique on;
+          record_suffix -%Y%m%d-%H%M%S.flv;
+          # No playback to anyone: this is a sink, not a relay.
+          allow play 127.0.0.1;
+          deny play all;
+        }
+      }
+    }
+    http {
+      server {
+        listen 8080;
+        location /healthz { return 200 "ok\n"; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gta-capture
+  namespace: gta-clips
+  labels:
+    app.kubernetes.io/name: gta-capture
+spec:
+  replicas: 1
+  # Recreate: hostPorts can only be bound by one pod on the node at a time, so a
+  # rolling update would deadlock with the new pod Pending.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gta-capture
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gta-capture
+    spec:
+      # The PS5's DNS setting names this node's IP; it must never move.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-3
+      containers:
+        - name: dnsmasq
+          # Alpine + the distro package, not a third-party image: the whole
+          # behaviour is the 10-line config above. Pinned (repo rule).
+          image: alpine:3.24.4
+          command: ["/bin/sh", "-c"]
+          args:
+            - apk add --no-cache dnsmasq >/dev/null && exec dnsmasq --keep-in-foreground --conf-file=/config/dnsmasq.conf
+          ports:
+            # hostPort publishes on worker-3's node IP via the CNI portmap plugin.
+            # k3s's own CoreDNS lives on the cluster IP 10.43.0.10, so :53 on the
+            # node address is free.
+            - name: dns-udp
+              containerPort: 53
+              hostPort: 53
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 53
+              hostPort: 53
+              protocol: TCP
+          securityContext:
+            capabilities:
+              add: ["NET_BIND_SERVICE"]
+          volumeMounts:
+            - name: config
+              mountPath: /config
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+        - name: rtmp
+          image: alpine:3.24.4
+          command: ["/bin/sh", "-c"]
+          args:
+            - apk add --no-cache nginx nginx-mod-rtmp >/dev/null && mkdir -p /recordings/incoming && exec nginx -c /config/nginx.conf -g 'daemon off;'
+          ports:
+            - name: rtmp
+              containerPort: 1935
+              hostPort: 1935
+              protocol: TCP
+            - name: health
+              containerPort: 8080
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: recordings
+              mountPath: /recordings
+          resources:
+            # nginx-rtmp only writes the incoming stream to disk; no transcoding.
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
+      volumes:
+        - name: config
+          configMap:
+            name: gta-capture-config
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: gta-recordings
