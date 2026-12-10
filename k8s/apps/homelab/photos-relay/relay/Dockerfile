@@ -9,8 +9,15 @@
 # Alpine's musl android-tools adb (libusb 1.0.27) assert-crashes opening this
 # handset over QEMU USB passthrough ("failed to open device: Input/Output Error"),
 # while Google's static adb opens the identical device cleanly. Do not "simplify"
-# this to an Alpine base.
-FROM python:3.12-slim-bookworm
+# this to an Alpine base. Debian 13 (trixie) for exiftool >= 13 — the Live Photo
+# → Motion Photo muxer needs its Google Camera/Container XMP tags (see the
+# Deployment comment).
+FROM python:3.12-slim-trixie
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       libimage-exiftool-perl \
+    && rm -rf /var/lib/apt/lists/*
 
 ADD https://dl.google.com/android/repository/platform-tools-latest-linux.zip /tmp/pt.zip
 RUN python3 -c "import zipfile; zipfile.ZipFile('/tmp/pt.zip').extractall('/opt')" \
