@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate manifests/configmap.yaml from manager/. Run after editing it."""
+import hashlib
+import re
 from pathlib import Path
 
 here = Path(__file__).parent
@@ -12,3 +14,14 @@ for f in sorted((here / "manager").glob("*.py")):
     out += [("    " + line).rstrip() for line in f.read_text().splitlines()]
 (here / "manifests/configmap.yaml").write_text("\n".join(out) + "\n")
 print("wrote manifests/configmap.yaml")
+
+# A ConfigMap change alone doesn't restart the manager: Python has already
+# loaded the old code. Stamping the code's hash on the pod template makes each
+# code change a template change, so Argo CD's sync rolls the pod.
+digest = hashlib.sha256("\n".join(out).encode()).hexdigest()[:16]
+mf = here / "manifests/manager.yaml"
+text, n = re.subn(r"(browsers\.neovara\.uk/code-hash: )\S+", rf'\g<1>"{digest}"', mf.read_text())
+if n != 1:
+    raise SystemExit("manager.yaml: expected one browsers.neovara.uk/code-hash annotation")
+mf.write_text(text)
+print(f"stamped code-hash {digest} on manifests/manager.yaml")
