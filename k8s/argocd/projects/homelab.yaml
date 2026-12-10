@@ -26,11 +26,18 @@ spec:
     # Official Immich community chart. Argo CD 3.4 consumes the public OCI
     # artifact directly; no repository credentials are required.
     - oci://ghcr.io/immich-app/immich-charts/immich
+    # Apps whose code and namespaced manifests live in their own repo; their
+    # Namespace stays in this repo (see k8s/argocd/apps/<app>.yaml). Only
+    # Namespace is cluster-scoped-allowed below, so these repos can't create
+    # anything cluster-wide beyond that.
+    - https://github.com/Harsh-Upadhayay/virtual-desktops.git
+    - https://github.com/Harsh-Upadhayay/content-pipeline.git
 
   # Only the homelab app namespaces on the in-cluster API server.
   # Extended as each app lands (M1 homepage → M3 abs → M5 nextcloud → M6 immich →
   # photos-relay: the Immich → Google Photos upload relay → browsers: on-demand
-  # browser instances for people and AI agents).
+  # browser instances for people and AI agents → content-pipeline: console
+  # gameplay to clips and posts).
   destinations:
     - server: https://kubernetes.default.svc
       namespace: homepage
@@ -44,6 +51,8 @@ spec:
       namespace: photos-relay
     - server: https://kubernetes.default.svc
       namespace: browsers
+    - server: https://kubernetes.default.svc
+      namespace: content-pipeline
 
   # Cluster-scoped kinds these apps may manage: just their own Namespace.
   # (CreateNamespace=true / namespace.yaml both create a Namespace object.)
