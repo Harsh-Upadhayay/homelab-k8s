@@ -1,0 +1,23 @@
+# Child Application: the browser manager (k8s/apps/homelab/browsers). Argo CD
+# owns the manager, its Role and its route. The browser instances the manager
+# creates at runtime are deliberately outside git and outside this app.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: browsers
+  namespace: argocd
+spec:
+  project: homelab
+  source:
+    repoURL: https://github.com/Harsh-Upadhayay/homelab-k8s.git
+    targetRevision: main
+    path: k8s/apps/homelab/browsers/manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: browsers
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # namespace.yaml owns the boundary explicitly
