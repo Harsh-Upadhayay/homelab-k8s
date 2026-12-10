@@ -84,6 +84,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/). Dates are when 
   analyse on gemini.google.com and post through the YouTube, TikTok and
   Instagram websites, deleting each video once posted. Game name is a setting.
   Draft; untested on the live cluster.
+- **browsers: desktop type** — the manager can now also create `d-<name>`
+  instances: a full Webtop Ubuntu desktop with screen control for AI agents
+  (Pelorus bridged to MCP by `manager/desktop_mcp.py`), an optional agent
+  shell, packages installed at start and a 20Gi home volume. Browser instances
+  are unchanged. Also removes a `__pycache__` file committed by mistake.
 - **browsers: on-demand browser instances** (`k8s/apps/homelab/browsers/`) — a
   tailnet-only page at `browsers.in.neovara.uk` creates and deletes Chromium
   instances, each with a web desktop, a Playwright MCP endpoint for AI agents

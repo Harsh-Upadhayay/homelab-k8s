@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """Browser manager: a small web page + JSON API that creates and deletes browser
-instances in the `browsers` namespace.
+and desktop instances in the `browsers` namespace.
 
-Each instance is one pod with three containers:
+Two kinds:
+  browser  light: Chromium only, agents drive it through Playwright MCP.
+  desktop  a full Linux desktop (linuxserver Webtop, Selkies). Agents drive the
+           whole screen through Selkies' Pelorus computer-use API, bridged to MCP
+           by desktop_mcp.py: window outlines, click/type/key/scroll/drag, app
+           launch, screenshots, window management, and optionally a shell.
+           The home folder persists, so apps installed into it survive.
+
+A browser instance is one pod with three containers:
   browser  Chromium behind a KasmVNC web desktop (:3000), DevTools on 127.0.0.1:9222
   mcp      Playwright MCP over HTTP (:8931/mcp), attached to that Chromium via CDP
   files    a tiny file drop (:8000/files/) sharing /uploads with the other two, so
@@ -13,6 +21,8 @@ and one Service + one tailnet-only IngressRoute:
   https://b-<name>.in.neovara.uk/mcp      MCP endpoint for agents on the tailnet
   https://b-<name>.in.neovara.uk/files/   file drop
 In-cluster agents skip Tailscale and use http://b-<name>.browsers.svc.cluster.local.
+A desktop instance has the same shape and addresses with a d- prefix:
+  desktop (Webtop :3000), mcp (desktop_mcp.py :8931), files (:8000).
 
 The manager talks to the Kubernetes API with its ServiceAccount, whose Role only
 reaches this one namespace. Instances are runtime objects created here, not in
@@ -38,6 +48,9 @@ DOMAIN = os.environ.get("DOMAIN", "in.neovara.uk")
 CHROMIUM_IMAGE = os.environ.get("CHROMIUM_IMAGE", "lscr.io/linuxserver/chromium:075b0b99-ls64")
 NODE_IMAGE = os.environ.get("NODE_IMAGE", "node:22.23.4-bookworm-slim")
 PY_IMAGE = os.environ.get("PY_IMAGE", "alpine:3.24.4")
+# Webtop's default flavour: Ubuntu with the Selkies window manager, the one Pelorus
+# can read window positions from (on XFCE/KDE flavours it falls back to screenshots).
+WEBTOP_IMAGE = os.environ.get("WEBTOP_IMAGE", "lscr.io/linuxserver/webtop:6846b674-ls329")
 PLAYWRIGHT_MCP = os.environ.get("PLAYWRIGHT_MCP", "@playwright/mcp@0.0.86")
 STORAGE_CLASS = os.environ.get("STORAGE_CLASS", "longhorn-replicated")
 TZ = os.environ.get("TZ", "Asia/Tokyo")
@@ -82,7 +95,94 @@ def meta(name: str, inst: str, **extra) -> dict:
     return {"name": name, "namespace": NS, "labels": {LABEL: inst, **MANAGED}, **extra}
 
 
+def service_and_route(full: str, n: str) -> dict:
+    return {
+        "svc": {"apiVersion": "v1", "kind": "Service", "metadata": meta(full, n),
+                "spec": {"type": "ClusterIP", "selector": {LABEL: n}, "ports": [
+                    {"name": "desktop", "port": 80, "targetPort": "desktop"},
+                    {"name": "mcp", "port": 8931, "targetPort": "mcp"},
+                    {"name": "files", "port": 8000, "targetPort": "files"}]}},
+        "route": {"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute", "metadata": meta(full, n),
+                  "spec": {"entryPoints": ["websecure"], "tls": {}, "routes": [
+                      {"match": f"Host(`{full}.{DOMAIN}`) && PathPrefix(`/mcp`)", "kind": "Rule",
+                       "services": [{"name": full, "port": 8931}]},
+                      {"match": f"Host(`{full}.{DOMAIN}`) && PathPrefix(`/files`)", "kind": "Rule",
+                       "services": [{"name": full, "port": 8000}]},
+                      {"match": f"Host(`{full}.{DOMAIN}`)", "kind": "Rule",
+                       "services": [{"name": full, "port": 80}]}]}},
+    }
+
+
+def build_desktop(spec: dict) -> dict:
+    n, full = spec["name"], f"d-{spec['name']}"
+    env = [{"name": "TZ", "value": TZ}, {"name": "PUID", "value": "1000"}, {"name": "PGID", "value": "1000"},
+           # Pelorus: the computer-use API desktop_mcp.py bridges to MCP. No
+           # PASSWORD is set (tailnet-only, by choice), so it needs no token.
+           {"name": "PELORUS", "value": "true"}]
+    if spec.get("shell"):
+        # Adds Pelorus' shell tool: agents can run commands (and, with the
+        # image's passwordless sudo, install system packages).
+        env.append({"name": "SELKIES_COMMAND_ENABLED", "value": "true"})
+    if spec.get("packages"):
+        # linuxserver's universal-package-install mod: installs these distro
+        # packages at every start, since system folders reset on restart.
+        env += [{"name": "DOCKER_MODS", "value": "linuxserver/mods:universal-package-install"},
+                {"name": "INSTALL_PACKAGES", "value": "|".join(spec["packages"].split())}]
+    pod = {
+        "containers": [
+            {"name": "desktop", "image": WEBTOP_IMAGE, "env": env,
+             "ports": [{"name": "desktop", "containerPort": 3000}],
+             "securityContext": {"seccompProfile": {"type": "Unconfined"}},
+             "volumeMounts": [{"name": "home", "mountPath": "/config"},
+                              {"name": "shm", "mountPath": "/dev/shm"},
+                              {"name": "uploads", "mountPath": "/uploads"}],
+             "resources": {"requests": {"cpu": "500m", "memory": "1536Mi"},
+                           "limits": {"cpu": spec.get("cpu", "4"), "memory": spec.get("memory", "6Gi")}}},
+            {"name": "mcp", "image": PY_IMAGE,
+             "command": ["/bin/sh", "-c"],
+             "args": ["apk add --no-cache python3 >/dev/null && exec python3 -I /code/desktop_mcp.py"],
+             "ports": [{"name": "mcp", "containerPort": 8931}],
+             "volumeMounts": [{"name": "code", "mountPath": "/code"}],
+             "resources": {"requests": {"cpu": "10m", "memory": "32Mi"},
+                           "limits": {"cpu": "500m", "memory": "256Mi"}}},
+            {"name": "files", "image": PY_IMAGE,
+             "command": ["/bin/sh", "-c"],
+             "args": ["apk add --no-cache python3 >/dev/null && exec python3 -I /code/files.py"],
+             "ports": [{"name": "files", "containerPort": 8000}],
+             "volumeMounts": [{"name": "uploads", "mountPath": "/uploads"},
+                              {"name": "code", "mountPath": "/code"}],
+             "resources": {"requests": {"cpu": "10m", "memory": "32Mi"},
+                           "limits": {"cpu": "500m", "memory": "128Mi"}}},
+        ],
+        "volumes": [
+            ({"name": "home", "persistentVolumeClaim": {"claimName": f"{full}-home"}}
+             if spec.get("persistent") else {"name": "home", "emptyDir": {}}),
+            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "2Gi"}},
+            {"name": "uploads", "emptyDir": {"sizeLimit": f"{spec.get('uploads_gi', 20)}Gi"}},
+            {"name": "code", "configMap": {"name": "browser-manager-code"}},
+        ],
+    }
+    if spec.get("node"):
+        pod["nodeSelector"] = {"kubernetes.io/hostname": spec["node"]}
+    sel = {LABEL: n}
+    objs = {"deploy": {"apiVersion": "apps/v1", "kind": "Deployment",
+                       "metadata": meta(full, n, annotations={"browsers.neovara.uk/spec": json.dumps(spec)}),
+                       "spec": {"replicas": 1, "strategy": {"type": "Recreate"},
+                                "selector": {"matchLabels": sel},
+                                "template": {"metadata": {"labels": {**sel, **MANAGED}}, "spec": pod}}},
+            **service_and_route(full, n)}
+    if spec.get("persistent"):
+        objs["pvc"] = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(f"{full}-home", n),
+                       "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": STORAGE_CLASS,
+                                "resources": {"requests": {"storage": f"{spec.get('home_gi', 20)}Gi"}}}}
+    return objs
+
+
 def build(spec: dict) -> dict:
+    return build_desktop(spec) if spec.get("kind") == "desktop" else build_browser(spec)
+
+
+def build_browser(spec: dict) -> dict:
     n = spec["name"]
     full = f"b-{n}"
     flags = " ".join(["--remote-debugging-port=9222", "--user-data-dir=/config/profile",
@@ -185,10 +285,17 @@ def clean_spec(raw: dict) -> dict:
     node = str(raw.get("node") or "").strip()
     if node and not re.match(r"^[a-z0-9-]+$", node):
         raise ValueError("node name is invalid")
-    mem = str(raw.get("memory") or "3Gi")
+    mem = str(raw.get("memory") or ("6Gi" if raw.get("kind") == "desktop" else "3Gi"))
     if not re.match(r"^\d+(Mi|Gi)$", mem):
         raise ValueError("memory must look like 3Gi")
-    return {"name": name, "persistent": bool(raw.get("persistent", True)),
+    kind = "desktop" if raw.get("kind") == "desktop" else "browser"
+    pkgs = " ".join(str(raw.get("packages") or "").replace(",", " ").split())
+    if pkgs and not re.match(r"^[a-z0-9][a-z0-9.+-]*( [a-z0-9][a-z0-9.+-]*)*$", pkgs):
+        raise ValueError("packages: distro package names separated by spaces")
+    return {"name": name, "kind": kind, "shell": kind == "desktop" and bool(raw.get("shell", True)),
+            "packages": pkgs if kind == "desktop" else "",
+            "home_gi": int(raw.get("home_gi") or 20),
+            "persistent": bool(raw.get("persistent", True)),
             "start_url": url, "chrome_flags": flags, "node": node, "memory": mem,
             "profile_gi": int(raw.get("profile_gi") or 5), "uploads_gi": int(raw.get("uploads_gi") or 20),
             "created": time.strftime("%Y-%m-%d %H:%M")}
@@ -196,8 +303,9 @@ def clean_spec(raw: dict) -> dict:
 
 def create(raw: dict) -> dict:
     spec = clean_spec(raw)
-    if k8s("GET", f"{P['deploy']}/b-{spec['name']}"):
-        raise ValueError(f"a browser named {spec['name']} already exists")
+    for pre in ("b-", "d-"):  # one name, one instance, whatever its kind
+        if k8s("GET", f"{P['deploy']}/{pre}{spec['name']}"):
+            raise ValueError(f"something named {spec['name']} already exists")
     objs = build(spec)
     for kind in ("pvc", "svc", "route", "deploy"):  # PVC first so the pod can bind
         if kind in objs:
@@ -207,18 +315,25 @@ def create(raw: dict) -> dict:
     return spec
 
 
+def full_name(name: str) -> str:
+    for pre in ("d-", "b-"):
+        if k8s("GET", f"{P['deploy']}/{pre}{name}"):
+            return pre + name
+    raise ValueError(f"no browser or desktop named {name}")
+
+
 def delete(name: str, drop_profile: bool) -> None:
-    full = f"b-{name}"
+    full = full_name(name)
     for kind in ("deploy", "svc", "route"):
         k8s("DELETE", f"{P[kind]}/{full}")
-    if drop_profile:
-        k8s("DELETE", f"{P['pvc']}/{full}-profile")
+    if drop_profile:  # browsers keep a -profile volume, desktops a -home volume
+        k8s("DELETE", f"{P['pvc']}/{full}-{'home' if full.startswith('d-') else 'profile'}")
 
 
 def restart(name: str) -> None:
     patch = {"spec": {"template": {"metadata": {"annotations": {
         "browsers.neovara.uk/restartedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}}}}}
-    k8s("PATCH", f"{P['deploy']}/b-{name}", patch, "application/strategic-merge-patch+json")
+    k8s("PATCH", f"{P['deploy']}/{full_name(name)}", patch, "application/strategic-merge-patch+json")
 
 
 def listing() -> list[dict]:
@@ -237,8 +352,8 @@ def listing() -> list[dict]:
                 state = "ready"
             elif any((c.get("state", {}).get("waiting") or {}).get("reason") == "CrashLoopBackOff" for c in cs):
                 state = "failing"
-        full = f"b-{n}"
-        out.append({"name": n, "state": state, "spec": spec,
+        full = d["metadata"]["name"]
+        out.append({"name": n, "kind": spec.get("kind", "browser"), "state": state, "spec": spec,
                     "desktop": f"https://{full}.{DOMAIN}/",
                     "mcp": f"https://{full}.{DOMAIN}/mcp",
                     "files": f"https://{full}.{DOMAIN}/files/",
@@ -267,14 +382,17 @@ label{display:block;font-size:14px;margin:10px 0 4px}input,select{width:100%;pad
 .chk{display:flex;gap:8px;align-items:center}.chk input{width:auto}
 #msg{min-height:1.5em;color:var(--mute);font-size:14px}.empty{color:var(--mute)}
 </style></head><body>
-<h1>Browsers</h1><p class="sub">Each browser has a desktop you can open, an MCP address for agents, and a file drop. Tailnet only.</p>
+<h1>Browsers and desktops</h1><p class="sub">Each one has a screen you can open, an MCP address for agents, and a file drop. Tailnet only.</p>
 <div class="grid"><div id="list"><p class="empty">Loading…</p></div>
-<form class="card" id="f"><div class="name">New browser</div>
+<form class="card" id="f"><div class="name">New</div>
+<label for="kind">Type</label><select id="kind"><option value="browser">Browser: Chromium only, light (about 1 GB)</option><option value="desktop">Desktop: full Linux desktop, agents control the screen (about 2 GB)</option></select>
 <label for="n">Name</label><input id="n" required pattern="[a-z][a-z0-9-]{1,20}[a-z0-9]" placeholder="research">
-<label class="chk"><input type="checkbox" id="persist" checked> Keep sign-ins (saved profile)</label>
-<label for="url">Open at start (optional)</label><input id="url" placeholder="https://gemini.google.com">
-<label for="mem">Memory limit</label><select id="mem"><option>3Gi</option><option>2Gi</option><option>6Gi</option></select>
-<label for="flags">Extra Chrome flags (optional)</label><input id="flags" placeholder="--lang=en-US">
+<label class="chk"><input type="checkbox" id="persist" checked> Keep sign-ins and files (saved to disk)</label>
+<div id="deskopts" hidden><label class="chk"><input type="checkbox" id="shell" checked> Let agents run shell commands</label>
+<label for="pkgs">Packages to install at every start (optional)</label><input id="pkgs" placeholder="vlc ffmpeg"></div>
+<div id="browseropts"><label for="url">Open at start (optional)</label><input id="url" placeholder="https://gemini.google.com"></div>
+<label for="mem">Memory limit</label><select id="mem"><option>3Gi</option><option>2Gi</option><option>6Gi</option><option>8Gi</option></select>
+<div id="flagopts"><label for="flags">Extra Chrome flags (optional)</label><input id="flags" placeholder="--lang=en-US"></div>
 <label for="node">Pin to node (optional)</label><input id="node" placeholder="k3s-worker-3">
 <p></p><button class="p" type="submit">Create browser</button><div id="msg" aria-live="polite"></div></form></div>
 <script>
@@ -284,17 +402,19 @@ const $=id=>document.getElementById(id),msg=t=>$("msg").textContent=t;
 async function api(m,p,b){const r=await fetch(p,{method:m,headers:{"Content-Type":"application/json"},body:b?JSON.stringify(b):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
 function link(label,url,open){return `<span>${label}</span><code>${esc(url)}</code><button type="button" data-copy="${esc(url)}">Copy</button>`}
 async function load(){try{const l=await api("GET","/api/browsers");
-$("list").innerHTML=l.length?l.map(b=>`<div class="card"><div class="row"><div><span class="name">${esc(b.name)}</span> <span class="st ${esc(b.state)}">${esc(b.state)}</span></div>
-<div><a href="${esc(b.desktop)}" target="_blank" rel="noopener"><button type="button" class="p">Open desktop</button></a> <button type="button" data-restart="${esc(b.name)}">Restart</button> <button type="button" class="d" data-del="${esc(b.name)}">Delete</button>${b.spec.persistent?` <button type="button" class="d" data-del="${esc(b.name)}" data-drop="1">Delete + forget sign-ins</button>`:""}</div></div>
+$("list").innerHTML=l.length?l.map(b=>`<div class="card"><div class="row"><div><span class="name">${esc(b.name)}</span> <span class="st">${esc(b.kind)}</span> <span class="st ${esc(b.state)}">${esc(b.state)}</span></div>
+<div><a href="${esc(b.desktop)}" target="_blank" rel="noopener"><button type="button" class="p">Open ${b.kind==="desktop"?"desktop":"browser"}</button></a> <button type="button" data-restart="${esc(b.name)}">Restart</button> <button type="button" class="d" data-del="${esc(b.name)}">Delete</button>${b.spec.persistent?` <button type="button" class="d" data-del="${esc(b.name)}" data-drop="1">Delete + forget ${b.kind==="desktop"?"files":"sign-ins"}</button>`:""}</div></div>
 <div class="links">${link("MCP (tailnet)",b.mcp)}${link("MCP (cluster)",b.mcp_cluster)}${link("Files",b.files)}${link("Files (cluster)",b.files_cluster)}</div>
-<div class="sub" style="margin:8px 0 0">${b.spec.persistent?"Sign-ins kept":"Fresh each restart"} · created ${esc(b.spec.created)}</div></div>`).join(""):`<p class="empty">No browsers yet. Create one on the right.</p>`}catch(e){$("list").innerHTML=`<p class="empty">Could not list browsers: ${esc(e.message)}</p>`}}
+<div class="sub" style="margin:8px 0 0">${b.spec.persistent?"Kept on disk":"Fresh each restart"}${b.kind==="desktop"?(b.spec.shell?" · agents can use the shell":" · no agent shell"):""} · created ${esc(b.spec.created)}</div></div>`).join(""):`<p class="empty">No browsers yet. Create one on the right.</p>`}catch(e){$("list").innerHTML=`<p class="empty">Could not list browsers: ${esc(e.message)}</p>`}}
 document.addEventListener("click",async e=>{const t=e.target;
 if(t.dataset.copy){navigator.clipboard.writeText(t.dataset.copy).then(()=>{t.textContent="Copied"},()=>{t.textContent="Select it"});}
 if(t.dataset.restart){await api("POST",`/api/browsers/${t.dataset.restart}/restart`).catch(x=>msg(x.message));load()}
 if(t.dataset.del){const n=t.dataset.del;if(t.dataset.confirm!=="1"){t.dataset.confirm="1";t.textContent="Click again to delete";return}
 const drop=t.dataset.drop==="1";await api("DELETE",`/api/browsers/${n}?profile=${drop?1:0}`).catch(x=>msg(x.message));load()}});
 $("f").addEventListener("submit",async e=>{e.preventDefault();msg("Creating…");
-try{await api("POST","/api/browsers",{name:$("n").value,persistent:$("persist").checked,start_url:$("url").value,memory:$("mem").value,chrome_flags:$("flags").value,node:$("node").value});msg("Created. It takes a minute or two to start.");$("f").reset();load()}catch(x){msg(x.message)}});
+try{await api("POST","/api/browsers",{kind:$("kind").value,shell:$("shell").checked,packages:$("pkgs").value,name:$("n").value,persistent:$("persist").checked,start_url:$("url").value,memory:$("mem").value,chrome_flags:$("flags").value,node:$("node").value});msg("Created. It takes a minute or two to start (a desktop's first start downloads about 2–3 GB).");$("f").reset();kindSync();load()}catch(x){msg(x.message)}});
+const kindSync=()=>{const d=$("kind").value==="desktop";$("deskopts").hidden=!d;$("browseropts").hidden=d;$("flagopts").hidden=d;$("mem").value=d?"6Gi":"3Gi"};
+$("kind").addEventListener("change",kindSync);kindSync();
 load();setInterval(load,10000);
 }
 </script></body></html>"""
