@@ -107,14 +107,17 @@ spec:
           ports:
             # hostPort publishes on worker-3's node IP via the CNI portmap plugin.
             # k3s's own CoreDNS lives on the cluster IP 10.43.0.10, so :53 on the
-            # node address is free.
+            # node address is free. hostIP pins every hostPort to the LAN address
+            # only: without it they would also answer on worker-3's tailnet IP.
             - name: dns-udp
               containerPort: 53
               hostPort: 53
+              hostIP: 192.168.1.24
               protocol: UDP
             - name: dns-tcp
               containerPort: 53
               hostPort: 53
+              hostIP: 192.168.1.24
               protocol: TCP
           securityContext:
             capabilities:
@@ -134,6 +137,7 @@ spec:
             - name: rtmp
               containerPort: 1935
               hostPort: 1935
+              hostIP: 192.168.1.24
               protocol: TCP
             - name: health
               containerPort: 8080
