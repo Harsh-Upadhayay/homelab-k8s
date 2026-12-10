@@ -1,7 +1,16 @@
-# browsers — on-demand browsers for you and your AI agents
+# browsers — on-demand browsers and desktops for you and your AI agents
 
-Open **https://browsers.in.neovara.uk** (tailnet only), give a browser a name,
-and a minute later it has:
+Open **https://browsers.in.neovara.uk** (tailnet only), pick a type, give it a
+name, and a minute later it is running. There are two types:
+
+- **Browser** (`b-<name>`): just Chromium. Agents drive web pages through
+  Playwright MCP. Light (about 1–2 GB RAM). Use it for web jobs like posting.
+- **Desktop** (`d-<name>`): a full Ubuntu desktop (linuxserver Webtop). Agents
+  get screen control (screenshot, click, type, keys, windows) and, if you tick
+  it, a shell. You or an agent can install any Linux app (Antigravity, VS Code,
+  ...). Heavier (about 2–6 GB RAM). Use it when a job needs more than a browser.
+
+A browser instance has:
 
 | What | Tailnet address | In-cluster address |
 |---|---|---|
@@ -31,7 +40,43 @@ curl -T clip.mp4 https://b-social.in.neovara.uk/files/clip.mp4   # -> {"path": "
 curl -X DELETE https://b-social.in.neovara.uk/files/clip.mp4
 ```
 
-## What one instance is
+## Desktop instances
+
+| What | Tailnet address | In-cluster address |
+|---|---|---|
+| Desktop you can open and use | `https://d-<name>.in.neovara.uk/` | — |
+| MCP endpoint (screen control) | `https://d-<name>.in.neovara.uk/mcp` | `http://d-<name>.browsers.svc.cluster.local:8931/mcp` |
+| File drop | `https://d-<name>.in.neovara.uk/files/` | `http://d-<name>.browsers.svc.cluster.local:8000/files/` |
+
+```sh
+claude mcp add --transport http desk https://d-dev.in.neovara.uk/mcp
+```
+
+How it works: Webtop ships **Pelorus**, a computer-use API for its desktop
+(screenshots, mouse, keyboard, window list and outlines). `manager/desktop_mcp.py`
+is a small MCP server in the pod that turns Pelorus into MCP tools: it lists
+whatever tools Pelorus offers and adds `desktop_overview`, `window_outline`
+and `window_action`. Pelorus's own built-in agent (`/run`) needs an API key and
+is not used. With **Shell** ticked (`SELKIES_COMMAND_ENABLED`), Pelorus also
+offers a command tool, and the user has passwordless sudo, so an agent can
+`apt install` anything.
+
+Installed apps last only if they live somewhere that survives a restart:
+
+- **Packages** field: distro packages installed at every start through the
+  linuxserver `universal-package-install` mod. Simple, but slows start-up.
+- **Home folder** (`d-<name>-home`, 20Gi Longhorn): AppImages, tarballs,
+  `~/.local` installs and app settings stay. "Delete" keeps it, "Delete +
+  forget" removes it.
+- Anything `apt install`ed by hand outside the home folder is gone on restart.
+
+Not yet checked on the real cluster: the exact field names of Pelorus's
+`/tool` call (the bridge sends `name`, `arguments` and `input` to cover the
+likely ones), that the pinned Webtop tag includes Pelorus, and the
+`INSTALL_PACKAGES` separator (`|`). If screen tools fail, check the `mcp`
+container's log first.
+
+## What one browser instance is
 
 One pod (`b-<name>`) with three containers sharing `/uploads`:
 
@@ -54,8 +99,10 @@ name comes back signed in; "Delete + forget sign-ins" removes it.
   IngressRoutes. No Secrets, nothing cluster-scoped.
 - Instances are created at runtime, so they are not in git and Argo CD neither
   shows nor prunes them.
-- Each browser container runs with seccomp `Unconfined`, which Chromium's own
-  sandbox needs in this image.
+- Each browser and desktop container runs with seccomp `Unconfined`, which
+  Chromium's own sandbox needs in these images.
+- A desktop with Shell gives any agent on the tailnet root inside that pod
+  (not on the node). Its Pelorus API has no login, like everything here.
 
 `manifests/configmap.yaml` is generated: run `python3 gen-configmap.py` after
 editing `manager/`.
