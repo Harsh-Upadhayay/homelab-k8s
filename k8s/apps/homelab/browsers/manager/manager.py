@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 NS = os.environ.get("NAMESPACE", "browsers")
 DOMAIN = os.environ.get("DOMAIN", "in.neovara.uk")
 CHROMIUM_IMAGE = os.environ.get("CHROMIUM_IMAGE", "lscr.io/linuxserver/chromium:075b0b99-ls64")
-NODE_IMAGE = os.environ.get("NODE_IMAGE", "node:22-bookworm-slim")
+NODE_IMAGE = os.environ.get("NODE_IMAGE", "node:22.23.4-bookworm-slim")
 PY_IMAGE = os.environ.get("PY_IMAGE", "alpine:3.24.4")
 PLAYWRIGHT_MCP = os.environ.get("PLAYWRIGHT_MCP", "@playwright/mcp@0.0.86")
 STORAGE_CLASS = os.environ.get("STORAGE_CLASS", "longhorn-replicated")
