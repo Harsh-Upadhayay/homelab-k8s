@@ -22,6 +22,9 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: browser-manager
+      annotations:
+        # Set by gen-configmap.py: changes with the code so a sync restarts the pod.
+        browsers.neovara.uk/code-hash: "ab87492b4ca2d237"
     spec:
       serviceAccountName: browser-manager
       containers:
