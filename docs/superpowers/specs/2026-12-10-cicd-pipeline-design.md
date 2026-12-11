@@ -3,6 +3,9 @@
 **Date:** 2026-12-10
 **Status:** Approved 2026-12-11. Prod hostname changed to `neovara-homepage.neovara.uk`; the Terraform-managed
 tunnel (old section 6.7) was dropped, because the existing wildcard route already covers that name.
+**Changed 2026-12-11, during phase 4 planning:** app repos no longer get write access to `neovara-deploy`;
+they ask it to update itself (6.3, 6.4). Each app gets its own AppProject (6.5). The production image moved
+to the official nginx image (6.1).
 **Related:** `2026-10-18-devbox-vm-design.md` (Task 6 of that plan is paused while this is built); neovara-homepage README, "Deploying"
 
 ## 1. Intent
@@ -95,7 +98,8 @@ access to the repo that controls the cluster, and prod promotions get their own 
 
  merge to main
    └─ release: build image → push ghcr.io/harsh-upadhayay/neovara-homepage:sha-<short>@sha256:…
-        └─ bot commits tag+digest to neovara-deploy: overlays/staging      (no human step)
+        └─ asks neovara-deploy to run bump.yml, which commits tag+digest
+           to that app's overlays/staging                                  (no human step)
               └─ Argo CD syncs → staging: https://neovara-homepage.in.neovara.uk  (tailnet only)
 
  operator runs "promote" in neovara-deploy
@@ -111,15 +115,16 @@ access to the repo that controls the cluster, and prod promotions get their own 
 
 ### 6.1 Production image (neovara-homepage)
 - Multi-stage Dockerfile: keep the `dev` stage, add a build stage (Node, `npm ci`, `npm run build`)
-  and a final stage serving `dist/` from unprivileged nginx (non-root, port 8080). Base images are
-  pinned by digest.
+  and a final stage serving `dist/` from the official slim nginx image, run as uid 101 on port 8080.
+  Base images are pinned by digest. (`nginx-unprivileged` was the first choice, but it had not been
+  rebuilt since October and failed the Trivy gate with 33 fixable findings.)
 - **`compose.yaml` must set `build.target: dev`.** Compose builds the *last* stage by default, so
   without this the dev loop would silently become the production image.
 - **`.dockerignore` must exclude at least `node_modules`, `dist`, `.git`, `.devbox-migration`.**
   Otherwise `COPY` drags the host's `node_modules` into the build.
 - nginx config: hashed files under `/assets` cached long-term as immutable; `index.html` always
   revalidated, so a new release shows up immediately; a plain health endpoint for probes.
-- Works with a read-only root filesystem (writable `emptyDir` for nginx's temp paths).
+- Works with a read-only root filesystem (writable `emptyDir` at `/var/cache/nginx` and `/run`).
 
 ### 6.2 CI on pull requests (neovara-homepage)
 - Workflow on `pull_request`, with the steps in section 5. Trivy fails the build on fixable CRITICAL
@@ -135,9 +140,10 @@ access to the repo that controls the cluster, and prod promotions get their own 
   (`packages: write`), with buildx provenance and SBOM attestations. The digest is the job's output.
 - The GHCR package must be **public** (new packages can start private), or the cluster needs a pull
   secret. Public matches the repo and is simpler.
-- A second job gets a short-lived token from the GitHub App (6.4), sets the tag and digest in
-  `neovara-deploy` `apps/neovara-homepage/overlays/staging`, and commits to `main`. A `concurrency`
-  group stops two releases racing.
+- A second job asks `neovara-deploy` to run its `bump.yml`, passing the app name, tag and digest. It uses
+  the trigger App (6.4), which can start workflows there but cannot write files.
+- A green release therefore means "published and requested", not "deployed". The bump is its own run in
+  `neovara-deploy`.
 
 ### 6.4 Config repo: `neovara-deploy` (new, public)
 ```
@@ -148,6 +154,7 @@ apps/neovara-homepage/
                         TraefikService, AnalysisTemplate, public IngressRoute, image tag+digest
 .github/workflows/
   validate.yml          every overlay: kustomize build + kubeconform (with CRD schemas)
+  bump.yml              started by an app's release; updates that app's staging overlay only
   promote.yml           manual trigger with an app name; opens the staging → prod PR
 ```
 - **Kustomize, not Helm.** For your own apps with two environments, overlays are enough and keep the
@@ -157,20 +164,37 @@ apps/neovara-homepage/
 - Namespaces carry the Pod Security `restricted` label; pods run non-root with all capabilities
   dropped, `RuntimeDefault` seccomp and a read-only root filesystem. Start quota and LimitRange from
   kiroku's values.
-- **GitHub App** (created by the operator, installed only on `neovara-deploy`, with Contents and Pull
-  requests write). Its ID and private key are stored as Actions secrets in both repos. Used instead
-  of a personal token because its tokens are scoped and expire within an hour. PRs it opens also run
-  `validate`, which PRs opened with the default `GITHUB_TOKEN` would not.
-- Ruleset on `main`: pull request and `validate` required, with the App as the only bypass, so
-  staging bumps can land directly. Known limit: the bypass technically lets the App write to prod
-  too. What prevents that is the workflow code, which is itself reviewed.
+- **App repos cannot write here.** GitHub permissions cover a whole repo, not a folder, so a write key in
+  each app's CI would let any project change every other project, prod included. Two GitHub Apps, both
+  installed only on `neovara-deploy`, split that power. Apps are used instead of personal tokens because
+  their tokens are scoped and expire within an hour.
+
+  | App | Permission | Key stored in |
+  |---|---|---|
+  | trigger | Actions: write | each app repo |
+  | writer | Contents and Pull requests: write | `neovara-deploy` only, in an environment limited to `main` |
+
+- **`bump.yml` does not trust its inputs.** The app must be an existing folder under `apps/`. The image
+  path is built from the app's name, never passed in. The digest must exist in the registry and match the
+  tag. It edits only that app's staging overlay, and refuses a commit older than the one deployed.
+- Bumps are queued per app, not in one shared group: GitHub keeps only the newest waiting run in a group,
+  so a shared one could drop another app's update. The push retries if `main` has moved.
+- **What a compromised app repo can still do:** start workflows here, so at worst it points another app's
+  staging at one of that app's own published images, or opens a promotion PR that the operator has to
+  merge. It can't change manifests or prod.
+- PRs opened by the writer App also run `validate`, which PRs opened with the default `GITHUB_TOKEN` would
+  not.
+- Ruleset on `main`: pull request and `validate` required, with the writer App as the only bypass, so
+  staging bumps can land directly. With more than one team, add `CODEOWNERS` per app folder, or split the
+  repo by team.
 
 ### 6.5 Argo CD wiring (homelab-k8s, via PR as usual)
-- A new AppProject `apps`: source only `neovara-deploy`, destinations only `*-staging` and `*-prod`
-  namespaces, and cluster-scoped access limited to `Namespace`.
-- One **ApplicationSet** with a git directory generator over `apps/*/overlays/*`. It creates
-  `<app>-<env>` Applications into a namespace of the same name. A new project becomes a new folder in
-  neovara-deploy, with nothing to change in homelab-k8s.
+- **One AppProject per app**, named after it: source only `neovara-deploy`, destinations only
+  `<app>-staging` and `<app>-prod`, and cluster-scoped access limited to `Namespace`. This is what stops a
+  manifest in one app's folder from deploying into another app's namespace.
+- One **ApplicationSet** with a git directory generator over `apps/*/overlays/*`. It creates `<app>-<env>`
+  Applications into a namespace of the same name, each in its app's project. A new project is a new folder
+  in neovara-deploy plus one small AppProject here.
 - Both environments auto-sync with prune and self-heal, like everything else here. For prod the gate
   is the promotion PR, not a manual sync.
 

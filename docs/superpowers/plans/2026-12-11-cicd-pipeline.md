@@ -8,8 +8,8 @@
 **Goal:** take neovara-homepage from pull request to a gradual production rollout, as the template for
 every later project.
 
-**Architecture:** the app repo tests the code and builds one image. A bot records that image's digest in
-a separate config repo (`neovara-deploy`), and Argo CD applies it. Prod gets the same digest through a
+**Architecture:** the app repo tests the code and builds one image. It then asks
+a separate config repo (`neovara-deploy`) to record that image's digest, and Argo CD applies it. Prod gets the same digest through a
 promotion PR.
 
 **Tech stack:** GitHub Actions, GHCR, Trivy, Kustomize, Argo CD (ApplicationSet), Argo Rollouts, Traefik.
@@ -22,6 +22,7 @@ promotion PR.
 - Image: `ghcr.io/harsh-upadhayay/neovara-homepage:sha-<7 chars>`, always deployed by digest.
 - Base images are pinned by digest, and GitHub Actions by full commit SHA.
 - Containers run non-root with a read-only root filesystem and all capabilities dropped.
+- App repos never get write access to neovara-deploy. They can only start its workflows.
 - CI never gets cluster credentials. No `latest` tags. No image rebuild per environment.
 - Changes to homelab-k8s go through a PR the operator reads and merges.
 
@@ -44,24 +45,25 @@ promotion PR.
 **Produces:** a final stage named `prod`, listening on 8080, with `GET /healthz` returning 200.
 **Learn:** multi-stage builds, layer caching, build context, immutable assets, read-only containers.
 
-- [ ] **1. Make the build pass.** `npm run build` fails on `main` today: `vite.config.ts` uses `process`,
+- [x] **1. Make the build pass.** `npm run build` fails on `main` today: `vite.config.ts` uses `process`,
       but Node's types aren't installed (since f8aaea0). Nothing sets `VITE_ALLOWED_HOSTS` any more, so
       remove the `allowedHosts` setting and its comment.
       Check: `docker compose exec web npm run build` succeeds.
-- [ ] **2. `.dockerignore`:** `node_modules`, `dist`, `.git`, `.devbox-migration`.
-- [ ] **3. `nginx.conf`:** listen on 8080; `/assets/` cached for a year as `immutable`; everything else
+- [x] **2. `.dockerignore`:** `node_modules`, `dist`, `.git`, `.devbox-migration`.
+- [x] **3. `nginx.conf`:** listen on 8080; `/assets/` cached for a year as `immutable`; everything else
       `no-cache`; `/healthz` returns 200; unknown paths return 404 (the app uses hash routes, so no
       fallback to `index.html`).
-- [ ] **4. `Dockerfile`:** keep `dev`; add `build` (dependencies installed before the source is copied)
-      and `prod` (only `dist/` and `nginx.conf` on top of unprivileged nginx).
+- [x] **4. `Dockerfile`:** keep `dev`; add `build` (dependencies installed before the source is copied)
+      and `prod` (only `dist/` and `nginx.conf` on top of nginx).
       Bases: `node:22@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31`,
-      `nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03`
-- [ ] **5. `compose.yaml`:** build the `dev` target.
-- [ ] **6. Check it locked down:**
-      `docker run --rm --read-only --tmpfs /tmp --cap-drop ALL -p 127.0.0.1:4101:8080 <image>`
+      `nginx:1.30.9-alpine3.24-slim@sha256:42e4bf30f03dc544d9e7d5e3c09bb8eb7dea1e72f6892c9f828474c8d8e2ec84`
+      (changed in phase 2, after the first base failed the scan; needs `apk upgrade` and `USER 101`)
+- [x] **5. `compose.yaml`:** build the `dev` target.
+- [x] **6. Check it locked down:**
+      `docker run --rm --read-only --tmpfs /var/cache/nginx:mode=1777 --tmpfs /run:mode=1777 --cap-drop ALL -p 127.0.0.1:4101:8080 <image>`
       → `/` 200, `/healthz` 200, `/nope` 404, runs as uid 101, page loads through an ssh tunnel.
       `docker compose up -d --build` still serves Vite on 4100.
-- [ ] **7. Commit, push, open a PR, merge.**
+- [x] **7. Commit, push, open a PR, merge.**
 
 ### Phase 2: Checks on every pull request
 
@@ -70,13 +72,13 @@ promotion PR.
 **Produces:** a required check named `ci`.
 **Learn:** workflow, job and step; runner; `permissions`; pinning actions; rulesets.
 
-- [ ] **1. Tests first:** every component's angle is inside its host's sector; every traversal hop names a
+- [x] **1. Tests first:** every component's angle is inside its host's sector; every traversal hop names a
       component that exists. Break one on purpose to see it fail.
-- [ ] **2. Workflow on `pull_request`:** `npm ci`, typecheck, test, build, then build the `prod` image
+- [x] **2. Workflow on `pull_request`:** `npm ci`, typecheck, test, build, then build the `prod` image
       without pushing it.
-- [ ] **3. Trivy:** scan that image; fail on fixable HIGH and CRITICAL findings.
-- [ ] **4. Ruleset on `main`:** PR required, `ci` required, 0 approvals.
-- [ ] **5. Check:** a PR with a type error can't be merged; a clean PR can.
+- [x] **3. Trivy:** scan that image; fail on fixable HIGH and CRITICAL findings.
+- [x] **4. Ruleset on `main`:** PR required, `ci` required, 0 approvals.
+- [x] **5. Check:** a PR with a type error can't be merged; a clean PR can.
 
 ### Phase 3: Publish the image
 
@@ -85,16 +87,16 @@ promotion PR.
 **Produces:** a job output `digest` and a tag `sha-<7 chars>`.
 **Learn:** tags vs digests, registry auth with `GITHUB_TOKEN`, SBOM and provenance.
 
-- [ ] **1. Workflow on push to `main`:** build `prod` once, push to GHCR, attach SBOM and provenance,
+- [x] **1. Workflow on push to `main`:** build `prod` once, push to GHCR, attach SBOM and provenance,
       expose the digest.
-- [ ] **2. Make the GHCR package public** after the first push.
-- [ ] **3. Check:** after `docker logout ghcr.io`, the devbox can pull the image by digest and run it.
+- [x] **2. Make the GHCR package public** after the first push.
+- [x] **3. Check:** after `docker logout ghcr.io`, the devbox can pull the image by digest and run it.
 
 ### Phase 4: Config repo and automatic staging
 
 **Repos:** neovara-deploy (new), homelab-k8s (PR), neovara-homepage
-**Files:** `apps/neovara-homepage/{base,overlays/staging}/`, `.github/workflows/validate.yml`; in homelab-k8s
-`k8s/argocd/projects/apps.yaml` and `k8s/argocd/apps/app-deployments.yaml`; extend `release.yml`
+**Files:** `apps/neovara-homepage/{base,overlays/staging}/`, `.github/workflows/{validate,bump}.yml`; in homelab-k8s
+`k8s/argocd/projects/neovara-homepage.yaml` and `k8s/argocd/apps/app-deployments.yaml`; extend `release.yml`
 **Consumes:** the digest and tag from phase 3.
 **Produces:** namespace and Argo Application `neovara-homepage-staging`.
 **Learn:** GitOps, Kustomize base and overlays, AppProject, ApplicationSet, GitHub Apps.
@@ -104,10 +106,14 @@ promotion PR.
 - [ ] **2. `validate.yml`:** render every overlay and check it with kubeconform.
 - [ ] **3. AppProject and ApplicationSet** in homelab-k8s, by PR.
       Check: staging is Synced and Healthy, and the site loads on the tailnet only.
-- [ ] **4. GitHub App** installed only on neovara-deploy; ruleset on `main` with the App as the only bypass.
-- [ ] **5. Bump job in `release.yml`:** commits tag and digest to the staging overlay, in a `concurrency`
-      group, and never replaces a newer release with an older one.
+- [ ] **4. Two GitHub Apps,** both installed only on neovara-deploy: trigger (Actions write, key in the app
+      repo) and writer (Contents and Pull requests write, key in a neovara-deploy environment limited to
+      `main`). Ruleset on `main` with the writer as the only bypass.
+- [ ] **5. `bump.yml` in neovara-deploy:** takes app, tag and digest, checks them (spec 6.4), and commits to
+      that app's staging overlay. One `concurrency` group per app; never replaces a newer release with an
+      older one. Then a `deploy-staging` job in `release.yml` starts it.
 - [ ] **6. Check:** merge a visible change and watch it reach staging untouched. Then merge two quickly.
+      Ask for an app that doesn't exist, and for a digest that isn't that app's: both are refused.
 
 ### Phase 5: Prod and promotion
 
