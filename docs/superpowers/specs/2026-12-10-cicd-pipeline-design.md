@@ -1,7 +1,8 @@
 # CI/CD pipeline — neovara-homepage first, template for every project
 
 **Date:** 2026-12-10
-**Status:** Design — awaiting approval
+**Status:** Approved 2026-12-11. Prod hostname changed to `neovara-homepage.neovara.uk`; the Terraform-managed
+tunnel (old section 6.7) was dropped, because the existing wildcard route already covers that name.
 **Related:** `2026-10-18-devbox-vm-design.md` (Task 6 of that plan is paused while this is built); neovara-homepage README, "Deploying"
 
 ## 1. Intent
@@ -14,11 +15,11 @@ should mean adding a folder and a workflow, not redesigning anything.
 **Why:** the operator is applying for DevOps roles and is using this to practise the Kubernetes
 and deployment-pipeline skills those roles ask for. So the flow has to match what is common in
 industry, and the operator has to build it by hand. **The operator writes every Dockerfile,
-workflow, manifest and Terraform file. The assistant supplies inputs, explains choices, reviews,
+workflow and manifest. The assistant supplies inputs, explains choices, reviews,
 and verifies.**
 
 **Success looks like:** a change to the homepage goes PR → checks → merge → staging automatically
-→ one reviewed promotion → a gradual rollout on `https://neovara.uk`, with a rollback by
+→ one reviewed promotion → a gradual rollout on `https://neovara-homepage.neovara.uk`, with a rollback by
 `git revert`. The operator can draw the whole thing from memory and explain why each box exists.
 
 ## 2. Goals, non-goals, anti-goals
@@ -29,27 +30,28 @@ and verifies.**
 - The cluster changes only when git changes. CI has no cluster credentials.
 - Staging and prod environments, with a reviewed promotion between them.
 - A gradual prod rollout that stops and rolls back by itself when the new version fails.
-- The public hostname is managed in Terraform instead of by hand in the Cloudflare dashboard.
 
 **Non-goals (this project)**
 - The read-only status API described in the homepage's `docs/api-spec.md`. The site ships with its
   mock snapshot data.
 - Moving kiroku or job-hunt onto this flow. They keep the `deploy/`-in-app-repo pattern until each
   is brought over deliberately.
+- Serving the site on `neovara.uk` itself, or managing Cloudflare in Terraform. The operator may do
+  this separately later.
 - Image signing plus an admission policy that enforces it, per-PR preview environments, and deploy
   notifications. These are good follow-ups (section 9), not part of this build.
 
 **Anti-goals** (failure even if it technically works)
 - A toy version that wouldn't survive an interview question: mutable `latest` tags, `kubectl apply`
   from CI, rebuilding the image per environment, long-lived personal tokens.
-- Taking down any existing public app. The tunnel change in phase 5 is the one step that could.
+- Taking down any existing public app.
 - The assistant writing the files "to save time".
 
 ## 3. What exists today (checked 2026-12-10)
 
 - **neovara-homepage** (public repo, `main`, no branch protection): Vite + React + three.js.
   - Scripts: `dev`, `build` (`tsc --noEmit && vite build`), `preview`, `typecheck`. No tests, no lint.
-  - `Dockerfile` has a single `dev` stage with no `COPY`. `.dockerignore` is empty.
+  - `Dockerfile` has a single `dev` stage with no `COPY`. There is no `.dockerignore`.
   - `compose.yaml` (devbox dev loop) uses `build: .`.
   - All `VITE_*` settings are build-time. Today none need to differ per environment.
 - **Existing app pattern (kiroku, job-hunt):** GitHub Actions push `sha-<short>` images to GHCR.
@@ -66,13 +68,9 @@ and verifies.**
 - **Routing conventions:** public apps use the `web` entrypoint (TLS ends at Cloudflare);
   tailnet-only apps use `websecure` on `*.in.neovara.uk` with an empty `tls: {}` (the wildcard cert
   is the default).
-- **Cloudflare tunnel:** remotely managed, so its routes live in Cloudflare, not in git. The live
-  config has exactly two rules: `*.neovara.uk` → `http://traefik.traefik.svc.cluster.local:80`, then
-  a catch-all 404. **`neovara.uk` itself has no DNS record**; `www.neovara.uk` already resolves to
-  Cloudflare.
-- **Terraform:** one stack per directory under `terraform/`, with state in S3
-  (`neovara-terraform-state`, key `<stack>/terraform.tfstate`, `use_lockfile`). There is no
-  Cloudflare provider yet. Secrets convention: `terraform/aws/SECRETS.md` and SSM.
+- **Cloudflare tunnel:** `*.neovara.uk` → Traefik, with wildcard DNS and Cloudflare's certificate already
+  covering it. Checked 2026-12-11: `https://neovara-homepage.neovara.uk` reaches Traefik and gets its 404.
+  So a new public app needs only an `IngressRoute`.
 - **Cluster:** three Ready nodes; workloads can run on `k3s-worker-1` and `k3s-worker-3`.
 
 ## 4. Approaches considered
@@ -104,7 +102,7 @@ access to the repo that controls the cluster, and prod promotions get their own 
    └─ bot opens a PR copying staging's tag+digest into overlays/prod
         └─ operator reads the diff and merges   ← the approval gate
               └─ Argo CD syncs → canary 25% → checks → 50% → checks → 100%
-                    └─ https://neovara.uk
+                    └─ https://neovara-homepage.neovara.uk
 
  rollback: git revert the promotion PR  (or abort a rollout in progress)
 ```
@@ -188,16 +186,6 @@ apps/neovara-homepage/
 - A version that never becomes ready must abort too, not sit at 25% forever (set a progress deadline
   that aborts).
 
-### 6.7 Public hostname (homelab-k8s, `terraform/cloudflare/`)
-- A new stack following the repo's conventions, with state key `cloudflare/terraform.tfstate` and an
-  API token limited to this zone's DNS and this tunnel.
-- Manages the tunnel's routes and a proxied apex record for `neovara.uk`.
-- **Risk: Terraform replaces the tunnel's whole route list.** The config must keep `*.neovara.uk` →
-  Traefik and the 404 catch-all, and only add `neovara.uk`. Check the plan against the live rules
-  before applying, then check that the existing public apps still respond.
-- `www.neovara.uk` redirects to `neovara.uk` (it already reaches Cloudflare and would otherwise 404
-  in Traefik).
-
 ## 7. Build order
 
 Each phase ends with something working and a check that proves it.
@@ -208,7 +196,7 @@ Each phase ends with something working and a check that proves it.
 | 2 | PR checks | A PR with a deliberate type error can't be merged; a clean one can. |
 | 3 | Release to GHCR | A merge publishes `sha-<short>`, and the digest can be pulled without logging in. |
 | 4 | neovara-deploy, Argo wiring, staging | A merged homepage change appears on `neovara-homepage.in.neovara.uk` with no manual step. |
-| 5 | Prod, promotion, public hostname | Promoting by PR puts the same digest on `https://neovara.uk`, and existing public apps still work. |
+| 5 | Prod and promotion | Promoting by PR puts the same digest on `https://neovara-homepage.neovara.uk`. |
 | 6 | Gradual rollout | A deliberately broken image is stopped at 25% and rolled back on its own while the site stays up. |
 
 Phase 5 ships prod as a plain rollout first, so phase 6 changes one thing at a time.
@@ -217,7 +205,7 @@ Phase 5 ships prod as a plain rollout first, so phase 6 changes one thing at a t
 
 Test choice and count; exact nginx settings and headers; workflow structure and caching; canary pause
 lengths and check thresholds; the `validate` tooling; how `promote.yml` finds the last promoted commit
-for its PR description; whether the existing wildcard DNS record is also imported into Terraform.
+for its PR description.
 
 ## 9. Follow-ups, in rough interview value
 
