@@ -1,0 +1,33 @@
+# Child Application: the desk dock (status page for the desk tablet, Mac and phone, plus
+# its ntfy push server). Read-only towards everything it shows.
+#
+# Two sources, one app. The app's own repo (desk-dock, deploy/) holds everything
+# namespaced and is rendered by kustomize; this repo holds only the Namespace
+# (k8s/apps/homelab/dock/), so namespace boundaries and labels stay under the cluster
+# repo's review. The image comes from ghcr.io, built by that repo's CI and pinned by tag
+# in its deploy/kustomization.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dock
+  namespace: argocd
+spec:
+  project: homelab
+  sources:
+    - repoURL: https://github.com/Harsh-Upadhayay/desk-dock.git
+      targetRevision: main
+      path: deploy
+    - repoURL: https://github.com/Harsh-Upadhayay/homelab-k8s.git
+      targetRevision: main
+      path: k8s/apps/homelab/dock
+      directory:
+        include: namespace.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dock
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # namespace.yaml owns the boundary explicitly

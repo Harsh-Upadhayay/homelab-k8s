@@ -32,12 +32,13 @@ spec:
     # anything cluster-wide beyond that.
     - https://github.com/Harsh-Upadhayay/virtual-desktops.git
     - https://github.com/Harsh-Upadhayay/content-pipeline.git
+    - https://github.com/Harsh-Upadhayay/desk-dock.git
 
   # Only the homelab app namespaces on the in-cluster API server.
   # Extended as each app lands (M1 homepage → M3 abs → M5 nextcloud → M6 immich →
   # photos-relay: the Immich → Google Photos upload relay → browsers: on-demand
   # browser instances for people and AI agents → content-pipeline: console
-  # gameplay to clips and posts).
+  # gameplay to clips and posts → dock: the desk tablet's status page).
   destinations:
     - server: https://kubernetes.default.svc
       namespace: homepage
@@ -53,6 +54,8 @@ spec:
       namespace: browsers
     - server: https://kubernetes.default.svc
       namespace: content-pipeline
+    - server: https://kubernetes.default.svc
+      namespace: dock
 
   # Cluster-scoped kinds these apps may manage: just their own Namespace.
   # (CreateNamespace=true / namespace.yaml both create a Namespace object.)

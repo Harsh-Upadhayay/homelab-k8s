@@ -1,0 +1,10 @@
+# Namespace for the desk dock: the status page on the desk tablet and its ntfy push server.
+# It reads other apps only through Prometheus and their in-cluster HTTP APIs (kiroku,
+# job-hunt) and holds no Kubernetes RBAC. The ESO opt-in label lets the ClusterSecretStore
+# materialize its read-only credentials (Claude token, Proxmox auditor token, Gmail app password).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dock
+  labels:
+    neovara-external-secrets: "true"
