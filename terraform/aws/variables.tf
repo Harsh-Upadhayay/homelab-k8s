@@ -76,6 +76,13 @@ variable "workbench_tailscale_authkey" {
   ephemeral = true
 }
 
+# --- content-pipeline face camera: tablet RTSP URL with its login ---
+variable "content_pipeline_tabcam_url" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
 # --- Bootstrap secrets (tier: bootstrap) ---
 # Host-side values consumed by Ansible/Terraform ON THE MACHINES, not by pods.
 # Stored in SSM as the durable source of truth so the local .env file is no
