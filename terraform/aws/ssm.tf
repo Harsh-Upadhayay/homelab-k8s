@@ -96,17 +96,6 @@ resource "aws_ssm_parameter" "workbench_tailscale_authkey" {
   value_wo_version = 1
 }
 
-# content-pipeline face camera — the tablet's RTSP stream URL, login included
-# (rtsps://<user>:<password>@192.168.1.184:8554/live). Read by the
-# ExternalSecret `content-facecam-tabcam` in the content-pipeline repo's
-# deploy/facecam.yaml, as TABCAM_URL for the `content-facecam` recorder.
-resource "aws_ssm_parameter" "content_pipeline_tabcam_url" {
-  name             = "/neovara/homeinfra/content-pipeline/tabcam-url"
-  type             = "SecureString"
-  value_wo         = var.content_pipeline_tabcam_url
-  value_wo_version = 1
-}
-
 # ---------------------------------------------------------------------------
 # Bootstrap secrets (tier: bootstrap). Host-side values consumed by
 # Ansible/Terraform on the machines, not by pods. NOT referenced by any
