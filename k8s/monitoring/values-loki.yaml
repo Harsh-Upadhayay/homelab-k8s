@@ -51,12 +51,18 @@ loki:
 
 singleBinary:
   replicas: 1
+  # Raised from 256Mi/512Mi on 2026-12-20. Normal peak was already 375-494Mi,
+  # so it had no headroom. A burst of logs on 2026-12-18 (about 900 KB/s
+  # against the usual 5 KB/s) pushed it to the limit, and it was then
+  # OOMKilled every few minutes for two days while Alloy dropped about a
+  # million log lines. The limit is about twice the normal peak, and the
+  # request matches real use so the scheduler places it honestly.
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
-    limits:
       memory: 512Mi
+    limits:
+      memory: 1Gi
   # Persistence belongs to the SingleBinary workload in chart 7.x. The old
   # top-level key was accepted as an unused value, so the live PVC silently
   # fell back to the cluster's local-path class and became pinned to worker-2.
