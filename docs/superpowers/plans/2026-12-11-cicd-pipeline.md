@@ -96,16 +96,23 @@ promotion PR.
 
 **Repos:** neovara-deploy (new), homelab-k8s (PR), neovara-homepage
 **Files:** `apps/neovara-homepage/{base,overlays/staging}/`, `.github/workflows/{validate,bump}.yml`; in homelab-k8s
-`k8s/argocd/projects/neovara-homepage.yaml` and `k8s/argocd/apps/app-deployments.yaml`; extend `release.yml`
+`k8s/argocd/projects/neovara-homepage.yaml`, `k8s/argocd/apps/app-deployments.yaml`,
+`k8s/apps/neovara-homepage/` (namespace, quota, LimitRange) and `k8s/argocd/apps/neovara-homepage-governance.yaml`;
+extend `release.yml`
 **Consumes:** the digest and tag from phase 3.
 **Produces:** namespace and Argo Application `neovara-homepage-staging`.
 **Learn:** GitOps, Kustomize base and overlays, AppProject, ApplicationSet, GitHub Apps.
 
 - [ ] **1. Base and staging overlay,** with the image set by hand to the phase 3 digest. `kustomize build`
-      renders cleanly.
+      renders cleanly. The overlay names the namespace but doesn't create it (spec 6.5).
+      - [x] Base: Rollout, Service, ServiceAccount (neovara-deploy `e517e3f`).
+      - [ ] Staging overlay: `namespace:`, `images:`, replicas patch, internal IngressRoute.
 - [ ] **2. `validate.yml`:** render every overlay and check it with kubeconform.
-- [ ] **3. AppProject and ApplicationSet** in homelab-k8s, by PR.
-      Check: staging is Synced and Healthy, and the site loads on the tailnet only.
+- [ ] **3. Governance, AppProject and ApplicationSet** in homelab-k8s, by PR: the staging namespace (PSA
+      `restricted` label, quota, LimitRange) and its governance Application, then the AppProject (no
+      cluster-scoped kinds; ResourceQuota and LimitRange blocked) and the ApplicationSet.
+      Check: staging is Synced and Healthy, and the site loads on the tailnet only. A pod running as root
+      is refused in that namespace.
 - [ ] **4. Two GitHub Apps,** both installed only on neovara-deploy: trigger (Actions write, key in the app
       repo) and writer (Contents and Pull requests write, key in a neovara-deploy environment limited to
       `main`). Ruleset on `main` with the writer as the only bypass.
@@ -119,7 +126,8 @@ promotion PR.
 
 **Repo:** neovara-deploy
 **Files:** `apps/neovara-homepage/overlays/prod/`, `.github/workflows/promote.yml`
-**Produces:** namespace and Argo Application `neovara-homepage-prod`.
+**Produces:** Argo Application `neovara-homepage-prod`; its namespace is added to the governance folder in
+homelab-k8s.
 **Learn:** promotion vs rebuild, PodDisruptionBudget, spreading replicas, rollback by revert.
 
 - [ ] **1. Prod overlay:** 2 replicas on different nodes, PodDisruptionBudget, public `IngressRoute`

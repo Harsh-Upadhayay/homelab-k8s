@@ -149,8 +149,8 @@ access to the repo that controls the cluster, and prod promotions get their own 
 ```
 apps/neovara-homepage/
   base/                 Rollout, Service, ServiceAccount, NetworkPolicy
-  overlays/staging/     namespace, quota, LimitRange, 1 replica, internal IngressRoute, image tag+digest
-  overlays/prod/        namespace, quota, LimitRange, 2 replicas, PodDisruptionBudget, canary steps,
+  overlays/staging/     namespace name, 1 replica, internal IngressRoute, image tag+digest
+  overlays/prod/        namespace name, 2 replicas, PodDisruptionBudget, canary steps,
                         TraefikService, AnalysisTemplate, public IngressRoute, image tag+digest
 .github/workflows/
   validate.yml          every overlay: kustomize build + kubeconform (with CRD schemas)
@@ -161,9 +161,9 @@ apps/neovara-homepage/
   diffs readable. Helm stays for third-party charts, as homelab-k8s already does.
 - Base uses an Argo `Rollout` with no canary steps (which behaves like a rolling update), and prod
   adds steps. Both environments then run the same kind of object.
-- Namespaces carry the Pod Security `restricted` label; pods run non-root with all capabilities
-  dropped, `RuntimeDefault` seccomp and a read-only root filesystem. Start quota and LimitRange from
-  kiroku's values.
+- Pods run non-root with all capabilities dropped, `RuntimeDefault` seccomp and a read-only root
+  filesystem. The overlays only *name* the namespace (Kustomize's `namespace:` field). They don't create
+  it or set its limits: that is the platform's job (6.5).
 - **App repos cannot write here.** GitHub permissions cover a whole repo, not a folder, so a write key in
   each app's CI would let any project change every other project, prod included. Two GitHub Apps, both
   installed only on `neovara-deploy`, split that power. Apps are used instead of personal tokens because
@@ -189,11 +189,27 @@ apps/neovara-homepage/
   repo by team.
 
 ### 6.5 Argo CD wiring (homelab-k8s, via PR as usual)
-- **One AppProject per app**, named after it: source only `neovara-deploy`, destinations only
-  `<app>-staging` and `<app>-prod`, and cluster-scoped access limited to `Namespace`. This is what stops a
-  manifest in one app's folder from deploying into another app's namespace.
+- **The platform owns each app's namespaces** (decided 2026-12-30). Each `<app>-<env>` namespace, with its
+  Pod Security `restricted` label, ResourceQuota and LimitRange, lives in homelab-k8s at
+  `k8s/apps/<app>/`. A governance Application, `<app>-governance`, applies it, in the `default` project
+  with sync-wave `0`. This is the pattern kiroku and job-hunt already use. Start quota and LimitRange from
+  kiroku's values.
+  - **Why not in the overlay:** anything in `neovara-deploy` can be edited by whoever edits the app's
+    folder. A guardrail the app can loosen (`restricted` → `privileged`, a bigger quota) isn't a
+    guardrail. Platform teams usually own the namespace, its quota and its security level, and app teams
+    own what runs inside it.
+  - **Why not Argo's `managedNamespaceMetadata`:** it can set the label on a namespace Argo creates, but
+    not the quota or LimitRange, so they'd still need a home. One governance folder holds all three.
+- **One AppProject per app**, named after it: source only `neovara-deploy`, and destinations only
+  `<app>-staging` and `<app>-prod`. `clusterResourceWhitelist` is empty, so the app can't create any
+  cluster-scoped object, not even a Namespace. `namespaceResourceBlacklist` blocks `ResourceQuota` and
+  `LimitRange`, so the app can't override the platform's. This is what stops a manifest in one app's
+  folder from deploying into another app's namespace, or from loosening its own limits.
 - One **ApplicationSet** with a git directory generator over `apps/*/overlays/*`. It creates `<app>-<env>`
-  Applications into a namespace of the same name, each in its app's project. A new project is a new folder
+  Applications into a namespace of the same name, each in its app's project, with `CreateNamespace=false`
+  and sync retries. The retries matter because sync waves don't order ApplicationSet-generated
+  Applications against the governance one: on a new app's first sync, the namespace may not exist yet.
+  A new project is a new folder in neovara-deploy, plus an AppProject and a governance folder here. A new project is a new folder
   in neovara-deploy plus one small AppProject here.
 - Both environments auto-sync with prune and self-heal, like everything else here. For prod the gate
   is the promotion PR, not a manual sync.
